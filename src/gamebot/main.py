@@ -19,6 +19,7 @@ from gamebot.store import Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
+FALLBACK_STATUS = "Ща гляну, что по пацанским меркам зайдёт 🎮"
 
 
 class DailyLimitReached(RuntimeError):
@@ -124,10 +125,10 @@ class GameBot:
             status = await asyncio.wait_for(self.ai.search_status(request), timeout=4)
         except DailyLimitReached:
             logger.info("AI status skipped to reserve a request for recommendation")
-            status = "Сейчас посмотрю, что интересного найдётся 🎮"
+            status = FALLBACK_STATUS
         except (AIServiceError, TimeoutError) as exc:
             logger.warning("Could not generate search status: %s", type(exc).__name__)
-            status = "Сейчас посмотрю, что интересного найдётся 🎮"
+            status = FALLBACK_STATUS
         await message.answer(status)
 
     async def _is_bot_reply(self, message: Message) -> bool:
@@ -273,11 +274,9 @@ class GameBot:
         if image_url:
             try:
                 if reply_to:
-                    sent = await reply_to.answer_photo(photo=image_url, caption=caption, show_caption_above_media=True)
+                    sent = await reply_to.answer_photo(photo=image_url, caption=caption)
                 else:
-                    sent = await self.bot.send_photo(
-                        chat_id=chat_id, photo=image_url, caption=caption, show_caption_above_media=True
-                    )
+                    sent = await self.bot.send_photo(chat_id=chat_id, photo=image_url, caption=caption)
             except TelegramBadRequest as exc:
                 logger.warning("Could not attach IGDB screenshot: %s", type(exc).__name__)
         if sent is None:
