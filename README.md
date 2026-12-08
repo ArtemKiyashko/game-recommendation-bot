@@ -51,7 +51,7 @@ On an interactive recommendation request, the bot shows a typing indicator and a
 
 ## CI/CD and GitHub Container Registry
 
-GitHub Actions runs tests and builds the Docker image on pull requests. Pushes to `main` publish `ghcr.io/artemkiyashko/game-recommendation-bot:latest` and a commit-specific tag; version tags such as `v1.2.0` publish versioned images as well.
+GitHub Actions runs tests and builds the Docker image on pull requests and version tags. Only a version tag such as `v1.2.0` publishes to GHCR, tagged `ghcr.io/artemkiyashko/game-recommendation-bot:v1.2.0` and `latest`. Pushes to `main` do not publish.
 
 The GitHub Actions workflow needs no additional secrets: it publishes using the automatically provided `GITHUB_TOKEN`. After the first successful publish, set the package visibility to **Public** in the repository's Packages settings to let the VPS pull without credentials. If you keep it private, authenticate Docker on the VPS with a GitHub token that has `read:packages`.
 
