@@ -27,6 +27,7 @@ class Settings:
     timezone: str
     message_scope: str
     max_ai_calls_per_chat_per_day: int
+    web_search_enabled: bool
     database_path: str
     allowed_chat_ids: frozenset[int]
 
@@ -54,6 +55,10 @@ class Settings:
         if max_calls < 1:
             raise ValueError("MAX_AI_CALLS_PER_CHAT_PER_DAY must be at least 1")
 
+        web_search = os.getenv("WEB_SEARCH_ENABLED", "true").strip().lower()
+        if web_search not in {"true", "false"}:
+            raise ValueError("WEB_SEARCH_ENABLED must be 'true' or 'false'")
+
         return cls(
             telegram_bot_token=required["TELEGRAM_BOT_TOKEN"],
             openai_api_key=required["OPENAI_API_KEY"],
@@ -64,6 +69,7 @@ class Settings:
             timezone=os.getenv("TIMEZONE", "UTC").strip(),
             message_scope=scope,
             max_ai_calls_per_chat_per_day=max_calls,
+            web_search_enabled=web_search == "true",
             database_path=os.getenv("DATABASE_PATH", "data/gamebot.sqlite3").strip(),
             allowed_chat_ids=parse_allowed_chat_ids(os.getenv("ALLOWED_CHAT_IDS", "")),
         )

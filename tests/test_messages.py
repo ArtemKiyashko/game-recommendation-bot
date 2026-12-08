@@ -115,7 +115,9 @@ def test_recommendation_uses_preferences_and_reports_review_sources(tmp_path) ->
         await store.open()
         await store.save_preference(1, "Исключить симуляторы")
         bot = GameBot.__new__(GameBot)
-        bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30)
+        bot.settings = SimpleNamespace(
+            allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30, web_search_enabled=True
+        )
         bot.store = store
         game = {
             "id": 123, "name": "Example", "rating": 80.4, "rating_count": 8,
@@ -141,8 +143,11 @@ def test_recommendation_uses_preferences_and_reports_review_sources(tmp_path) ->
         text = message.answer.await_args.args[0]
         assert "IGDB: 80/100 (8 оценок)" in text
         assert "Steam: 7/10 положительных отзывов" in text
-        assert "По нескольким отзывам Steam" in text
-        assert "Из сети: Критики ставят около 75" in text
+        assert "В одном отзыве хвалят кооператив." in text
+        assert "По нескольким отзывам Steam" not in text
+        assert "Из сети" not in text
+        bot.ai.review_summary.assert_awaited_once()
+        assert bot.ai.review_summary.await_args.args[2] == "Критики ставят около 75, игроки ругают оптимизацию."
         bot.ai.web_reviews.assert_awaited_once_with("Example")
         assert (await store.recent_games(1))[0]["game_id"] == 123
         await store.close()
@@ -185,7 +190,7 @@ def test_recommendation_sends_photo_and_text_as_one_message(tmp_path) -> None:
         store = Store(str(tmp_path / "bot.sqlite3"))
         await store.open()
         bot = GameBot.__new__(GameBot)
-        bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30)
+        bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30, web_search_enabled=False)
         bot.store = store
         game = {"id": 123, "name": "Example", "websites": [{"url": "https://store.steampowered.com/app/123/"}]}
         bot.catalog = SimpleNamespace(
@@ -219,7 +224,7 @@ def test_screenshot_send_failure_falls_back_to_one_text_message(tmp_path) -> Non
         store = Store(str(tmp_path / "bot.sqlite3"))
         await store.open()
         bot = GameBot.__new__(GameBot)
-        bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30)
+        bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30, web_search_enabled=False)
         bot.store = store
         bot.catalog = SimpleNamespace(
             candidates=AsyncMock(return_value=[{"id": 123, "name": "Example"}]),

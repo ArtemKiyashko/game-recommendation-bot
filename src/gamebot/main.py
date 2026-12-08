@@ -234,24 +234,24 @@ class GameBot:
             positive = steam.get("total_positive")
             if isinstance(total, int) and isinstance(positive, int) and total > 0:
                 facts.append(f"Steam: {positive}/{total} положительных отзывов (все типы покупок)")
-            if steam["reviews"]:
-                try:
-                    await self._check_limit(chat_id)
-                    summary = await self.ai.review_summary(game, steam)
-                    paragraphs.append(f"По нескольким отзывам Steam: {summary}")
-                except DailyLimitReached:
-                    logger.warning("Steam review summary skipped because daily limit is reached")
-                except AIServiceError as exc:
-                    logger.warning("Steam review summary failed: %s", type(exc).__name__)
-        try:
-            await self._check_limit(chat_id)
-            web_summary = await self.ai.web_reviews(str(game.get("name") or ""))
-            if web_summary:
-                paragraphs.append(f"Из сети: {web_summary}")
-        except DailyLimitReached:
-            logger.warning("Web review search skipped because daily limit is reached")
-        except AIServiceError as exc:
-            logger.warning("Web review search failed: %s", type(exc).__name__)
+        web_notes = None
+        if self.settings.web_search_enabled:
+            try:
+                await self._check_limit(chat_id)
+                web_notes = await self.ai.web_reviews(str(game.get("name") or ""))
+            except DailyLimitReached:
+                logger.warning("Web review search skipped because daily limit is reached")
+            except AIServiceError as exc:
+                logger.warning("Web review search failed: %s", type(exc).__name__)
+        steam_reviews = steam["reviews"] if steam is not None else []
+        if steam_reviews or web_notes:
+            try:
+                await self._check_limit(chat_id)
+                paragraphs.append(await self.ai.review_summary(game, steam_reviews, web_notes))
+            except DailyLimitReached:
+                logger.warning("Review summary skipped because daily limit is reached")
+            except AIServiceError as exc:
+                logger.warning("Review summary failed: %s", type(exc).__name__)
         release_date = game.get("first_release_date")
         if isinstance(release_date, int) and not isinstance(release_date, bool):
             try:

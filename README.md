@@ -45,7 +45,7 @@ The bot can fetch IGDB ratings and, when an IGDB game has a Steam store link, St
 
 `SCHEDULE_CRON` uses a standard five-field cron expression. The default is Friday at 18:00 UTC (`0 18 * * 5`); set `TIMEZONE` to an IANA timezone such as `Europe/Berlin` if desired. A chat is scheduled only after `/start`.
 
-The default model is `gpt-4.1-mini`. [OpenAI's pricing page](https://developers.openai.com/api/docs/pricing) currently lists $0.40 per million input tokens and $1.60 per million output tokens; actual cost depends on message and candidate sizes. `MAX_AI_CALLS_PER_CHAT_PER_DAY` defaults to 30 and limits requests per group, not dollars. Configure an appropriate spend limit or alert in the OpenAI project dashboard as an additional safeguard.
+The default model is `gpt-4.1-mini`. [OpenAI's pricing page](https://developers.openai.com/api/docs/pricing) currently lists $0.40 per million input tokens and $1.60 per million output tokens; actual cost depends on message and candidate sizes. `MAX_AI_CALLS_PER_CHAT_PER_DAY` defaults to 30 and limits requests per group, not dollars. Configure an appropriate spend limit or alert in the OpenAI project dashboard as an additional safeguard. `WEB_SEARCH_ENABLED` (default `true`) controls whether each recommendation also searches the web for opinions; set it to `false` to skip that call and the extra web search cost.
 
 On an interactive recommendation request, the bot shows a typing indicator and asks the AI for a short status message. It waits at most four seconds for that request, then uses a fallback message if needed. The status uses one AI call, but is skipped when only one daily call remains so the recommendation can still be generated. Scheduled recommendations do not generate a status.
 
