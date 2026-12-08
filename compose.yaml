@@ -1,0 +1,12 @@
+services:
+  gamebot:
+    image: ghcr.io/artemkiyashko/game-recommendation-bot:latest
+    pull_policy: always
+    env_file: .env
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "3"

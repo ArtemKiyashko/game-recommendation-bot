@@ -1,0 +1,31 @@
+from gamebot.catalog import igdb_url, is_excluded_game, steam_url, supports_three_player_coop
+
+
+def test_requires_confirmed_coop_capacity_of_at_least_three() -> None:
+    assert supports_three_player_coop(
+        {"multiplayer_modes": [{"onlinecoop": True, "onlinecoopmax": 3}]}
+    )
+    assert not supports_three_player_coop(
+        {"multiplayer_modes": [{"onlinecoop": True, "onlinecoopmax": 2}]}
+    )
+    assert not supports_three_player_coop(
+        {"multiplayer_modes": [{"onlinecoop": True, "onlinecoopmax": None}]}
+    )
+
+
+def test_excludes_mmos_and_named_examples_of_unwanted_mainstream_games() -> None:
+    assert is_excluded_game({"name": "Dota 2"})
+    assert is_excluded_game({"name": "CS2"})
+    assert is_excluded_game({"name": "Example", "game_modes": [{"name": "Massively Multiplayer Online (MMO)"}]})
+    assert not is_excluded_game({"name": "Deep Rock Galactic", "game_modes": [{"name": "Co-operative"}]})
+
+
+def test_steam_link_requires_the_exact_https_host() -> None:
+    assert steam_url({"websites": [{"url": "https://store.steampowered.com/app/1"}]})
+    assert steam_url({"websites": [{"url": "https://store.steampowered.com.example.org/app/1"}]}) is None
+    assert steam_url({"websites": [{"url": "http://store.steampowered.com/app/1"}]}) is None
+
+
+def test_igdb_link_is_used_only_for_igdb_hosts() -> None:
+    assert igdb_url({"url": "https://www.igdb.com/games/example"})
+    assert igdb_url({"url": "https://igdb.com.evil.example/game"}) is None
