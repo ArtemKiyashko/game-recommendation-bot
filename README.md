@@ -11,7 +11,7 @@ An MVP for recommending cooperative games to a Telegram group using IGDB metadat
 
 Copy `.env.example` to `.env` and fill in the credentials. Do not commit `.env`.
 
-The initial preference profile asks for cooperative games for at least 3 players, avoids MMOs and named mainstream competitive games, prefers Xbox, and treats Steam Deck compatibility as unverified unless a source can confirm it. The AI ranks only games whose IGDB data confirms a co-op capacity of 3 or more. The initial profile can be changed in `src/gamebot/store.py`.
+The initial preference profile asks for cooperative games for at least 3 players, avoids MMOs and named mainstream competitive games, prefers Xbox, and treats Steam Deck compatibility as unverified unless a source can confirm it. The AI ranks only games whose IGDB data confirms a co-op capacity of 3 or more, translates the supplied game summary and recommendation reason into Russian, and attaches one IGDB screenshot when available. The initial profile can be changed in `src/gamebot/store.py`.
 
 ## Run locally
 
@@ -23,15 +23,23 @@ cp .env.example .env
 gamebot
 ```
 
-In the Telegram group, run `/start` once to register the group. Use `/recommend [request]` for an on-demand suggestion and `/preferences` to see the preference profile.
+In the Telegram group, run `/start` once to register the group. Use `/recommend [request]` for an on-demand suggestion and `/preferences` to see the preference profile. In a private chat, send ordinary messages such as “исключи симуляторы” or “давай что-нибудь поновее”; in a group, mention the bot or reply to it. Explicit general preferences are saved per chat and included in later selections, while ambiguous feedback prompts a clarification. Newer explicit preferences take precedence when they conflict. Replies to a recommendation are treated as feedback about that game unless the message clearly specifies a general preference.
+
+## Restricting access to chats
+
+Set `ALLOWED_CHAT_IDS` in `.env` to a comma-separated allowlist, for example `-1001234567890,123456789`. An empty value denies all chats. In a chat not yet on the list, `/start` replies with its chat ID; add that ID and restart/recreate the bot. Other commands, messages, and scheduled recommendations are ignored for unapproved chats.
+
+An allowed group chat is available to all its members; this setting restricts chats, not individual Telegram users. Chat history and preference signals remain separate per chat ID.
 
 ## Message access and privacy
 
-`MESSAGE_SCOPE=addressed` is the default. The bot processes commands, messages that mention it, and replies to its recommendations. Leave Telegram's privacy mode enabled for this setting.
+`MESSAGE_SCOPE=addressed` is the default. The bot processes private chat messages, commands, group messages that mention it, and replies to the bot. These texts are sent to OpenAI for interpretation; in group chats leave Telegram's privacy mode enabled for this setting.
 
 Set `MESSAGE_SCOPE=all` to have the bot inspect ordinary group messages for game feedback. This sends message text to OpenAI for classification, so tell group members and obtain their agreement first. Telegram privacy mode must also be disabled for the bot via @BotFather; changing this environment variable alone cannot override Telegram's delivery rules. The bot does not save raw messages or sender identities; it stores only a short preference signal when feedback is clear. Ambiguous feedback is not saved.
 
-SQLite keeps recommendation IDs and timestamps to avoid immediate repeats, plus preference signals needed for future recommendations. It does not retain full conversation history. Keep the `data/` directory private and include it in backups.
+SQLite keeps recommendation IDs and timestamps to avoid immediate repeats, plus explicit preferences and feedback signals needed for future recommendations. Explicit preferences are retained until the database is removed, and the most recent 20 feedback signals are passed to the model. It does not retain full conversation history. Keep the `data/` directory private and include it in backups.
+
+The bot can fetch IGDB ratings and, when an IGDB game has a Steam store link, Steam review counts and a small sample of positive and negative public reviews. It sends the review texts (without reviewer identities) to OpenAI for a short Russian paraphrase. Review samples are not representative of all players; unavailable data is reported rather than invented.
 
 ## Schedule and costs
 

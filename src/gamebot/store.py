@@ -44,6 +44,12 @@ class Store:
                 signal TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS chat_preferences (
+                id INTEGER PRIMARY KEY,
+                chat_id INTEGER NOT NULL,
+                preference TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS ai_calls (
                 chat_id INTEGER NOT NULL,
                 called_at TEXT NOT NULL
@@ -111,8 +117,21 @@ class Store:
         )
         await self._connection().commit()
 
+    async def save_preference(self, chat_id: int, preference: str) -> None:
+        await self.ensure_chat(chat_id)
+        await self._connection().execute(
+            "INSERT INTO chat_preferences(chat_id, preference, created_at) VALUES (?, ?, ?)",
+            (chat_id, preference[:250], datetime.now(timezone.utc).isoformat()),
+        )
+        await self._connection().commit()
+
     async def preferences_with_signals(self, chat_id: int) -> list[str]:
         base = await self.preferences(chat_id)
+        cursor = await self._connection().execute(
+            "SELECT preference FROM chat_preferences WHERE chat_id = ? ORDER BY id",
+            (chat_id,),
+        )
+        preferences = [f"Пожелание: {row['preference']}" for row in await cursor.fetchall()]
         cursor = await self._connection().execute(
             "SELECT sentiment, signal FROM preference_signals WHERE chat_id = ? "
             "ORDER BY created_at DESC LIMIT 20",
@@ -122,7 +141,7 @@ class Store:
             f"{row['sentiment']}: {row['signal']}"
             for row in await cursor.fetchall()
         ]
-        return base + list(reversed(signals))
+        return base + preferences + list(reversed(signals))
 
     async def consume_ai_call(self, chat_id: int, daily_limit: int) -> bool:
         db = self._connection()

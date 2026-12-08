@@ -4,6 +4,18 @@ import os
 from dotenv import load_dotenv
 
 
+def parse_allowed_chat_ids(value: str) -> frozenset[int]:
+    if not value.strip():
+        return frozenset()
+    try:
+        chat_ids = {int(item.strip()) for item in value.split(",") if item.strip()}
+    except ValueError as exc:
+        raise ValueError("ALLOWED_CHAT_IDS must be comma-separated Telegram chat IDs") from exc
+    if 0 in chat_ids:
+        raise ValueError("ALLOWED_CHAT_IDS cannot contain 0")
+    return frozenset(chat_ids)
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_bot_token: str
@@ -16,6 +28,7 @@ class Settings:
     message_scope: str
     max_ai_calls_per_chat_per_day: int
     database_path: str
+    allowed_chat_ids: frozenset[int]
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -52,4 +65,5 @@ class Settings:
             message_scope=scope,
             max_ai_calls_per_chat_per_day=max_calls,
             database_path=os.getenv("DATABASE_PATH", "data/gamebot.sqlite3").strip(),
+            allowed_chat_ids=parse_allowed_chat_ids(os.getenv("ALLOWED_CHAT_IDS", "")),
         )

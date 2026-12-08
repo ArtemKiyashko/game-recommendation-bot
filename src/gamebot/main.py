@@ -1,10 +1,12 @@
 import asyncio
 import logging
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -42,7 +44,16 @@ class GameBot:
         self.dispatcher.message.register(self.recommend_command, Command("recommend"))
         self.dispatcher.message.register(self.on_text, F.text)
 
+    def _chat_is_allowed(self, chat_id: int) -> bool:
+        return chat_id in self.settings.allowed_chat_ids
+
     async def start(self, message: Message) -> None:
+        if not self._chat_is_allowed(message.chat.id):
+            await message.answer(
+                f"Этот чат пока не разрешён. Его chat ID: {message.chat.id}. "
+                "Добавьте ID в ALLOWED_CHAT_IDS в .env и перезапустите бота."
+            )
+            return
         await self.store.ensure_chat(message.chat.id)
         await message.answer(
             "Привет! Буду подбирать кооперативные игры для компании. "
@@ -50,18 +61,25 @@ class GameBot:
         )
 
     async def help(self, message: Message) -> None:
+        if not self._chat_is_allowed(message.chat.id):
+            return
         await message.answer(
             "/recommend [пожелание] — предложить игру\n"
             "/preferences — показать текущие предпочтения\n"
-            "Чтобы оценить игру, ответьте на сообщение с рекомендацией. "
-            "Обычные сообщения обрабатываются только при MESSAGE_SCOPE=all."
+            "Напишите пожелание или отзыв обычными словами. В группе обратитесь ко мне через @упоминание "
+            "или ответьте на рекомендацию; в личном чате упоминание не нужно."
         )
 
     async def preferences(self, message: Message) -> None:
+        if not self._chat_is_allowed(message.chat.id):
+            return
         preferences = await self.store.preferences_with_signals(message.chat.id)
         await message.answer("Сейчас учитываю:\n" + "\n".join(f"• {item}" for item in preferences))
 
     async def recommend_command(self, message: Message, command: CommandObject) -> None:
+        if not self._chat_is_allowed(message.chat.id):
+            return
+        await message.answer("Ща, гляну, что интересного есть для вашей компании 🎮")
         await self.recommend(message, command.args)
 
     async def _is_bot_reply(self, message: Message) -> bool:
@@ -79,27 +97,33 @@ class GameBot:
         return f"@{self.bot_username}".casefold() in message.text.casefold()
 
     async def on_text(self, message: Message) -> None:
-        if not message.text or (message.from_user and message.from_user.is_bot):
+        if (
+            not self._chat_is_allowed(message.chat.id)
+            or not message.text
+            or (message.from_user and message.from_user.is_bot)
+        ):
             return
-        if await self._is_bot_reply(message):
-            await self.handle_feedback(message, message.reply_to_message.message_id)
-            return
-        if self._mentions_bot(message):
+        addressed = message.chat.type == "private" or await self._is_bot_reply(message) or self._mentions_bot(message)
+        if addressed or self.settings.message_scope == "all":
             prompt = re.sub(
                 rf"@{re.escape(self.bot_username or '')}\b",
                 "",
                 message.text,
                 flags=re.IGNORECASE,
-            ).strip()
-            await self.recommend(message, prompt or None)
-            return
-        if self.settings.message_scope == "all":
-            await self.infer_group_feedback(message)
-            return
-        if self.settings.message_scope == "addressed":
-            return
+            ).strip() if self.bot_username else message.text
+            reply_game = None
+            if await self._is_bot_reply(message) and message.reply_to_message:
+                replied = message.reply_to_message
+                reply_game = await self.store.recommendation_for_message(message.chat.id, replied.message_id)
+                if not reply_game and replied.reply_to_message:
+                    reply_game = await self.store.recommendation_for_message(
+                        message.chat.id, replied.reply_to_message.message_id
+                    )
+            await self._interpret_message(message, prompt, reply_game, addressed)
 
     async def recommend(self, message: Message, request: str | None) -> None:
+        if not self._chat_is_allowed(message.chat.id):
+            return
         try:
             await self._recommend_to_chat(message.chat.id, request, message)
         except DailyLimitReached:
@@ -109,6 +133,8 @@ class GameBot:
             await message.answer("Не удалось подготовить рекомендацию. Попробуйте позже.")
 
     async def _recommend_to_chat(self, chat_id: int, request: str | None, reply_to: Message | None = None) -> None:
+        if not self._chat_is_allowed(chat_id):
+            return
         await self.store.ensure_chat(chat_id)
         games = await self.catalog.candidates()
         recent_ids = {entry["game_id"] for entry in await self.store.recent_games(chat_id)}
@@ -124,11 +150,17 @@ class GameBot:
             return
 
         await self._check_limit(chat_id)
-        choice_id, reason = await self.ai.choose_game(
+        choice_id, reason, description_ru = await self.ai.choose_game(
             available,
             await self.store.preferences_with_signals(chat_id),
             request,
         )
+        if choice_id is None:
+            if reply_to:
+                await reply_to.answer(reason)
+            else:
+                await self.bot.send_message(chat_id, reason)
+            return
         game = next(game for game in available if game.get("id") == choice_id)
         platforms = game_platforms(game)
         xbox = [name for name in platforms if "xbox" in name.casefold()]
@@ -137,9 +169,54 @@ class GameBot:
             f"🎮 {game.get('name', 'Неизвестная игра')}",
             "",
             reason,
-            "",
-            "Кооператив на 3+ игроков указан в данных IGDB.",
         ]
+        if description_ru:
+            details.extend(["", description_ru])
+        rating = game.get("rating")
+        count = game.get("rating_count")
+        if isinstance(rating, (int, float)) and isinstance(count, int) and count > 0:
+            details.extend(["", f"IGDB: {rating:.0f}/100, оценок: {count}."])
+        critic_rating = game.get("aggregated_rating")
+        critic_count = game.get("aggregated_rating_count")
+        if isinstance(critic_rating, (int, float)) and isinstance(critic_count, int) and critic_count > 0:
+            details.append(f"Оценки критиков по IGDB: {critic_rating:.0f}/100, оценок: {critic_count}.")
+        steam_failed = False
+        try:
+            steam = await self.catalog.steam_reviews(game)
+        except CatalogError as exc:
+            logger.warning("Steam reviews unavailable: %s", type(exc).__name__)
+            steam = None
+            steam_failed = True
+            details.extend(["", "Не удалось получить отзывы Steam."])
+        if steam is not None:
+            total = steam.get("total_reviews")
+            positive = steam.get("total_positive")
+            if isinstance(total, int) and isinstance(positive, int) and total > 0:
+                details.extend(["", f"Steam: {positive}/{total} положительных отзывов (все типы покупок)."])
+            else:
+                details.extend(["", "Для игры нет доступной статистики отзывов Steam."])
+            if steam["reviews"]:
+                try:
+                    await self._check_limit(chat_id)
+                    summary = await self.ai.review_summary(game, steam)
+                    details.append(f"Что пишут игроки (небольшая выборка): {summary}")
+                except DailyLimitReached:
+                    details.append("Не удалось составить краткий обзор отзывов: достигнут лимит ИИ-запросов.")
+                except AIServiceError as exc:
+                    logger.warning("Steam review summary failed: %s", type(exc).__name__)
+                    details.append("Не удалось составить краткий обзор отзывов.")
+        elif not store_link and not steam_failed:
+            details.extend(["", "Отзывы Steam недоступны: ссылка на игру в Steam не указана в IGDB."])
+        elif not steam_failed:
+            details.extend(["", "Отзывы Steam недоступны для этой ссылки на магазин."])
+        release_date = game.get("first_release_date")
+        if isinstance(release_date, int) and not isinstance(release_date, bool):
+            try:
+                release_year = datetime.fromtimestamp(release_date, timezone.utc).year
+                details.extend(["", f"Первый релиз по IGDB: {release_year}."])
+            except (OverflowError, OSError, ValueError):
+                logger.warning("IGDB provided an invalid release date")
+        details.extend(["", "Кооператив на 3+ игроков указан в данных IGDB."])
         if platforms:
             details.extend(["", "Платформы по IGDB: " + ", ".join(platforms[:8])])
         else:
@@ -163,67 +240,97 @@ class GameBot:
         else:
             sent = await self.bot.send_message(chat_id, "\n".join(details), disable_web_page_preview=True)
         await self.store.save_recommendation(chat_id, choice_id, str(game.get("name", "Unknown")), sent.message_id)
+        try:
+            image_url = await self.catalog.screenshot_for_game(choice_id)
+        except CatalogError as exc:
+            logger.warning("Could not retrieve IGDB screenshot: %s", type(exc).__name__)
+            return
+        if image_url:
+            try:
+                await self.bot.send_photo(
+                    chat_id=chat_id,
+                    photo=image_url,
+                    caption="Скриншот из IGDB",
+                    reply_to_message_id=sent.message_id,
+                )
+            except TelegramAPIError as exc:
+                logger.warning("Could not attach IGDB screenshot: %s", type(exc).__name__)
 
     async def _check_limit(self, chat_id: int) -> None:
         if not await self.store.consume_ai_call(chat_id, self.settings.max_ai_calls_per_chat_per_day):
             raise DailyLimitReached
 
-    async def handle_feedback(self, message: Message, replied_message_id: int) -> None:
-        recommendation = await self.store.recommendation_for_message(message.chat.id, replied_message_id)
-        if not recommendation:
-            await message.answer("Не нашёл эту рекомендацию в истории. Ответьте на сообщение бота с игрой.")
-            return
-        await self._interpret_and_store(message, [recommendation])
-
-    async def infer_group_feedback(self, message: Message) -> None:
-        recent = await self.store.recent_games(message.chat.id, limit=5)
-        if not recent:
-            return
-        await self._interpret_and_store(message, recent, send_acknowledgement=False)
-
-    async def _interpret_and_store(
+    async def _interpret_message(
         self,
         message: Message,
-        recommendations: list[dict],
-        ask_on_ambiguity: bool = True,
-        send_acknowledgement: bool = True,
+        text: str,
+        reply_game: dict | None,
+        addressed: bool,
     ) -> None:
+        recommendations = await self.store.recent_games(message.chat.id, limit=20)
+        if reply_game and not any(item["game_id"] == reply_game["game_id"] for item in recommendations):
+            recommendations.append(reply_game)
         try:
             await self._check_limit(message.chat.id)
             result = await self.ai.interpret_feedback(
-                message.text or "",
+                text,
                 [{"id": item["game_id"], "name": item["game_name"]} for item in recommendations],
+                reply_game["game_id"] if reply_game else None,
             )
         except DailyLimitReached:
-            if send_acknowledgement:
+            if addressed:
                 await message.answer("Достигнут дневной лимит ИИ-запросов для этой группы.")
             return
         except AIServiceError as exc:
-            logger.warning("Feedback analysis failed: %s", type(exc).__name__)
-            if send_acknowledgement:
-                await message.answer("Не удалось разобрать отзыв. Ответьте на рекомендацию ещё раз позже.")
+            logger.warning("Message analysis failed: %s", type(exc).__name__)
+            if addressed:
+                await message.answer("Не получилось разобрать сообщение. Попробуйте ещё раз позже.")
             return
 
-        if not result.get("is_relevant"):
+        kind = result.get("kind")
+        signal = result.get("signal")
+        if kind == "preference" and isinstance(signal, str) and signal.strip():
+            await self.store.save_preference(message.chat.id, signal.strip())
+            await message.answer(f"Принял, буду учитывать: {signal.strip()[:250]}")
+            return
+        if kind == "recommend":
+            await message.answer("Ща, гляну, что интересного есть для вашей компании 🎮")
+            await self.recommend(message, text)
+            return
+        if kind == "chat" and addressed:
+            try:
+                await self._check_limit(message.chat.id)
+                answer = await self.ai.chat_reply(
+                    text,
+                    [{"id": item["game_id"], "name": item["game_name"]} for item in recommendations],
+                    await self.store.preferences_with_signals(message.chat.id),
+                )
+                await message.answer(answer)
+            except DailyLimitReached:
+                await message.answer("Достигнут дневной лимит ИИ-запросов для этой группы.")
+            except AIServiceError as exc:
+                logger.warning("Chat response failed: %s", type(exc).__name__)
+                await message.answer("Не получилось ответить. Попробуйте ещё раз позже.")
+            return
+        if kind == "irrelevant" and not addressed:
             return
         game_id = result.get("game_id")
         sentiment = result.get("sentiment")
-        signal = result.get("signal")
-        matching = [item for item in recommendations if item["game_id"] == game_id]
+        matching = next((item for item in recommendations if item["game_id"] == game_id), None)
         if (
-            result.get("clear") is not True
-            or len(matching) != 1
+            kind != "feedback"
+            or matching is None
             or sentiment not in {"positive", "negative", "interest"}
             or not isinstance(signal, str)
             or not signal.strip()
         ):
-            if ask_on_ambiguity:
-                await message.answer("Не уверен, о какой игре или пожелании речь. Ответьте на конкретную рекомендацию.")
+            if addressed or kind == "unclear":
+                await message.answer("Не совсем понял. Уточните, что изменить в подборках или какую игру вы оцениваете.")
             return
 
-        await self.store.save_signal(message.chat.id, sentiment, signal.strip())
-        if send_acknowledgement:
-            await message.answer(f"Запомнил отзыв об игре «{matching[0]['game_name']}».")
+        await self.store.save_signal(message.chat.id, sentiment, f"{matching['game_name']}: {signal.strip()}")
+        if addressed:
+            await message.answer(f"Понял, учту ваш отзыв об игре «{matching['game_name']}».")
 
     async def scheduled_recommendations(self) -> None:
         for chat_id in await self.store.chat_ids():

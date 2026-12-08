@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import random
 from urllib.parse import urlparse
+import re
 
 import httpx
 
@@ -51,6 +52,21 @@ def igdb_url(game: dict) -> str | None:
     return None
 
 
+def game_screenshot_url(game: dict) -> str | None:
+    for screenshot in game.get("screenshots") or []:
+        if not isinstance(screenshot, dict):
+            continue
+        url = screenshot.get("url")
+        if not isinstance(url, str):
+            continue
+        if url.startswith("//"):
+            url = f"https:{url}"
+        parsed = urlparse(url)
+        if parsed.scheme == "https" and parsed.hostname == "images.igdb.com":
+            return url
+    return None
+
+
 class IGDBCatalog:
     def __init__(self, client_id: str, client_secret: str) -> None:
         self.client_id = client_id
@@ -92,7 +108,8 @@ class IGDBCatalog:
     async def candidates(self) -> list[dict]:
         token = await self._token()
         query = """
-fields id,name,summary,url,platforms.name,game_modes.name,
+fields id,name,summary,url,platforms.name,game_modes.name,genres.name,
+       first_release_date,rating,rating_count,aggregated_rating,aggregated_rating_count,
        multiplayer_modes.onlinecoop,multiplayer_modes.onlinecoopmax,
        multiplayer_modes.offlinecoop,multiplayer_modes.offlinecoopmax,
        websites.url;
@@ -125,3 +142,80 @@ limit 500;
         ]
         random.SystemRandom().shuffle(eligible)
         return eligible
+
+    async def screenshot_for_game(self, game_id: int) -> str | None:
+        token = await self._token()
+        query = f"fields screenshots.url; where id = {game_id}; limit 1;"
+        try:
+            response = await self.client.post(
+                "https://api.igdb.com/v4/games",
+                content=query,
+                headers={
+                    "Client-ID": self.client_id,
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                },
+            )
+            response.raise_for_status()
+            games = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise CatalogError("Could not retrieve screenshot from IGDB") from exc
+
+        if not isinstance(games, list):
+            raise CatalogError("IGDB returned an invalid screenshot response")
+        return game_screenshot_url(games[0]) if games and isinstance(games[0], dict) else None
+
+    async def steam_reviews(self, game: dict) -> dict | None:
+        link = steam_url(game)
+        match = re.match(r"^/app/([0-9]+)(?:/|$)", urlparse(link).path) if link else None
+        if not match:
+            return None
+        app_id = match.group(1)
+        reviews: list[dict] = []
+        try:
+            for review_type in ("positive", "negative"):
+                response = await self.client.get(
+                    f"https://store.steampowered.com/appreviews/{app_id}",
+                    params={
+                        "json": 1,
+                        "language": "all",
+                        "purchase_type": "all",
+                        "review_type": review_type,
+                        "filter": "all",
+                        "num_per_page": 2,
+                    },
+                )
+                response.raise_for_status()
+                payload = response.json()
+                if not isinstance(payload, dict) or payload.get("success") != 1:
+                    raise CatalogError("Steam returned an invalid reviews response")
+                samples = payload.get("reviews")
+                if not isinstance(samples, list):
+                    raise CatalogError("Steam returned invalid review samples")
+                for review in samples:
+                    if isinstance(review, dict) and isinstance(review.get("review"), str):
+                        reviews.append({
+                            "positive": review_type == "positive",
+                            "text": review["review"][:500],
+                        })
+        except (httpx.HTTPError, ValueError) as exc:
+            raise CatalogError("Could not retrieve Steam reviews") from exc
+        try:
+            response = await self.client.get(
+                f"https://store.steampowered.com/appreviews/{app_id}",
+                params={"json": 1, "language": "all", "purchase_type": "all", "review_type": "all", "num_per_page": 0},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise CatalogError("Could not retrieve Steam review totals") from exc
+        if not isinstance(payload, dict) or payload.get("success") != 1 or not isinstance(payload.get("query_summary"), dict):
+            raise CatalogError("Steam returned invalid review totals")
+        summary = payload["query_summary"]
+        return {
+            "total_reviews": summary.get("total_reviews"),
+            "total_positive": summary.get("total_positive"),
+            "total_negative": summary.get("total_negative"),
+            "reviews": reviews,
+            "url": link,
+        }

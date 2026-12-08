@@ -1,4 +1,4 @@
-from gamebot.catalog import igdb_url, is_excluded_game, steam_url, supports_three_player_coop
+from gamebot.catalog import game_screenshot_url, igdb_url, is_excluded_game, steam_url, supports_three_player_coop
 
 
 def test_requires_confirmed_coop_capacity_of_at_least_three() -> None:
@@ -29,3 +29,10 @@ def test_steam_link_requires_the_exact_https_host() -> None:
 def test_igdb_link_is_used_only_for_igdb_hosts() -> None:
     assert igdb_url({"url": "https://www.igdb.com/games/example"})
     assert igdb_url({"url": "https://igdb.com.evil.example/game"}) is None
+
+
+def test_screenshot_url_accepts_igdb_images_and_rejects_other_hosts() -> None:
+    assert game_screenshot_url({"screenshots": [{"url": "//images.igdb.com/igdb/image/upload/t_thumb/abc.jpg"}]}) == (
+        "https://images.igdb.com/igdb/image/upload/t_thumb/abc.jpg"
+    )
+    assert game_screenshot_url({"screenshots": [{"url": "https://example.com/image.jpg"}]}) is None
