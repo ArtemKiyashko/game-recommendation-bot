@@ -243,6 +243,15 @@ class GameBot:
                     logger.warning("Steam review summary skipped because daily limit is reached")
                 except AIServiceError as exc:
                     logger.warning("Steam review summary failed: %s", type(exc).__name__)
+        try:
+            await self._check_limit(chat_id)
+            web_summary = await self.ai.web_reviews(str(game.get("name") or ""))
+            if web_summary:
+                paragraphs.append(f"Из сети: {web_summary}")
+        except DailyLimitReached:
+            logger.warning("Web review search skipped because daily limit is reached")
+        except AIServiceError as exc:
+            logger.warning("Web review search failed: %s", type(exc).__name__)
         release_date = game.get("first_release_date")
         if isinstance(release_date, int) and not isinstance(release_date, bool):
             try:

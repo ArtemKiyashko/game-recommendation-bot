@@ -1,4 +1,5 @@
 import asyncio
+from types import SimpleNamespace
 
 from gamebot.ai import AIService
 
@@ -45,6 +46,32 @@ def test_choose_game_returns_russian_reason_and_translation(monkeypatch) -> None
             assert await service.choose_game([{"id": 2, "name": "Another example"}], [], None) == (
                 None, "Пока нет подходящего варианта.", ""
             )
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_web_reviews_uses_web_search_and_treats_empty_answer_as_none() -> None:
+    async def scenario() -> None:
+        service = AIService("test-key", "test-model")
+        calls = []
+
+        async def fake_create(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(output_text="  Оценки\n  нормальные.  ")
+
+        service.client.responses.create = fake_create
+        try:
+            assert await service.web_reviews("Example") == "Оценки нормальные."
+            assert calls[0]["tools"] == [{"type": "web_search"}]
+            assert calls[0]["input"] == "Игра: Example"
+
+            async def empty_create(**kwargs):
+                return SimpleNamespace(output_text="")
+
+            service.client.responses.create = empty_create
+            assert await service.web_reviews("Example") is None
         finally:
             await service.close()
 

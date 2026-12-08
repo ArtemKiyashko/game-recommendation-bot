@@ -132,6 +132,7 @@ def test_recommendation_uses_preferences_and_reports_review_sources(tmp_path) ->
         bot.ai = SimpleNamespace(
             choose_game=AsyncMock(return_value=(123, "Для компании отлично.", "Команда исследует станцию.")),
             review_summary=AsyncMock(return_value="В одном отзыве хвалят кооператив."),
+            web_reviews=AsyncMock(return_value="Критики ставят около 75, игроки ругают оптимизацию."),
         )
         message = SimpleNamespace(answer=AsyncMock(return_value=SimpleNamespace(message_id=55)))
         await bot._recommend_to_chat(1, None, message)
@@ -141,6 +142,8 @@ def test_recommendation_uses_preferences_and_reports_review_sources(tmp_path) ->
         assert "IGDB: 80/100 (8 оценок)" in text
         assert "Steam: 7/10 положительных отзывов" in text
         assert "По нескольким отзывам Steam" in text
+        assert "Из сети: Критики ставят около 75" in text
+        bot.ai.web_reviews.assert_awaited_once_with("Example")
         assert (await store.recent_games(1))[0]["game_id"] == 123
         await store.close()
 
@@ -190,7 +193,10 @@ def test_recommendation_sends_photo_and_text_as_one_message(tmp_path) -> None:
             steam_reviews=AsyncMock(side_effect=CatalogError("unavailable")),
             screenshot_for_game=AsyncMock(return_value="https://images.igdb.com/igdb/image/upload/t_screenshot_big/example.jpg"),
         )
-        bot.ai = SimpleNamespace(choose_game=AsyncMock(return_value=(123, "Для компании отлично.", "Команда исследует станцию.")))
+        bot.ai = SimpleNamespace(
+            choose_game=AsyncMock(return_value=(123, "Для компании отлично.", "Команда исследует станцию.")),
+            web_reviews=AsyncMock(return_value=None),
+        )
         message = SimpleNamespace(
             answer=AsyncMock(),
             answer_photo=AsyncMock(return_value=SimpleNamespace(message_id=55)),
@@ -220,7 +226,10 @@ def test_screenshot_send_failure_falls_back_to_one_text_message(tmp_path) -> Non
             steam_reviews=AsyncMock(return_value=None),
             screenshot_for_game=AsyncMock(return_value="https://images.igdb.com/image.jpg"),
         )
-        bot.ai = SimpleNamespace(choose_game=AsyncMock(return_value=(123, "Подойдёт для компании.", "")))
+        bot.ai = SimpleNamespace(
+            choose_game=AsyncMock(return_value=(123, "Подойдёт для компании.", "")),
+            web_reviews=AsyncMock(return_value=None),
+        )
         error = TelegramBadRequest(method=SendPhoto(chat_id=1, photo="bad"), message="wrong file")
         message = SimpleNamespace(
             answer=AsyncMock(return_value=SimpleNamespace(message_id=55)),
