@@ -2,7 +2,12 @@ import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from gamebot.main import GameBot
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import SendPhoto
+
+from gamebot.ai import AIServiceError
+from gamebot.catalog import CatalogError
+from gamebot.main import GameBot, _recommendation_caption
 from gamebot.store import Store
 
 
@@ -85,7 +90,10 @@ def test_reply_can_be_global_preference_or_game_feedback(tmp_path) -> None:
 def test_recommend_command_acknowledges_before_search() -> None:
     async def scenario() -> None:
         bot = GameBot.__new__(GameBot)
-        bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}))
+        bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30)
+        bot.bot = SimpleNamespace(send_chat_action=AsyncMock())
+        bot.store = SimpleNamespace(consume_ai_call=AsyncMock(return_value=True))
+        bot.ai = SimpleNamespace(search_status=AsyncMock(return_value="Гляну, какие ужасы завезли!"))
         message = SimpleNamespace(chat=SimpleNamespace(id=1), answer=AsyncMock())
 
         async def recommend(message_arg, request) -> None:
@@ -94,6 +102,9 @@ def test_recommend_command_acknowledges_before_search() -> None:
 
         bot.recommend = recommend
         await bot.recommend_command(message, SimpleNamespace(args="страшилки"))
+        bot.bot.send_chat_action.assert_awaited_once_with(1, "typing")
+        bot.ai.search_status.assert_awaited_once_with("страшилки")
+        assert message.answer.await_args.args[0] == "Гляну, какие ужасы завезли!"
 
     asyncio.run(scenario())
 
@@ -127,10 +138,109 @@ def test_recommendation_uses_preferences_and_reports_review_sources(tmp_path) ->
         preferences = bot.ai.choose_game.await_args.args[1]
         assert "Пожелание: Исключить симуляторы" in preferences
         text = message.answer.await_args.args[0]
-        assert "IGDB: 80/100, оценок: 8" in text
+        assert "IGDB: 80/100 (8 оценок)" in text
         assert "Steam: 7/10 положительных отзывов" in text
-        assert "небольшая выборка" in text
+        assert "По нескольким отзывам Steam" in text
         assert (await store.recent_games(1))[0]["game_id"] == 123
         await store.close()
 
     asyncio.run(scenario())
+
+
+def test_status_falls_back_when_ai_unavailable() -> None:
+    async def scenario() -> None:
+        bot = GameBot.__new__(GameBot)
+        bot.bot = SimpleNamespace(send_chat_action=AsyncMock())
+        bot.settings = SimpleNamespace(max_ai_calls_per_chat_per_day=30)
+        bot.store = SimpleNamespace(consume_ai_call=AsyncMock(return_value=True))
+        bot.ai = SimpleNamespace(search_status=AsyncMock(side_effect=AIServiceError("unavailable")))
+        message = SimpleNamespace(chat=SimpleNamespace(id=1), answer=AsyncMock())
+        await bot._send_search_status(message, None)
+        message.answer.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_status_preserves_final_ai_call_for_recommendation() -> None:
+    async def scenario() -> None:
+        bot = GameBot.__new__(GameBot)
+        bot.bot = SimpleNamespace(send_chat_action=AsyncMock())
+        bot.settings = SimpleNamespace(max_ai_calls_per_chat_per_day=1)
+        bot.store = SimpleNamespace(consume_ai_call=AsyncMock(return_value=False))
+        bot.ai = SimpleNamespace(search_status=AsyncMock())
+        message = SimpleNamespace(chat=SimpleNamespace(id=1), answer=AsyncMock())
+        await bot._send_search_status(message, None)
+        bot.store.consume_ai_call.assert_awaited_once_with(1, 0)
+        bot.ai.search_status.assert_not_awaited()
+        message.answer.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_recommendation_sends_photo_and_text_as_one_message(tmp_path) -> None:
+    async def scenario() -> None:
+        store = Store(str(tmp_path / "bot.sqlite3"))
+        await store.open()
+        bot = GameBot.__new__(GameBot)
+        bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30)
+        bot.store = store
+        game = {"id": 123, "name": "Example", "websites": [{"url": "https://store.steampowered.com/app/123/"}]}
+        bot.catalog = SimpleNamespace(
+            candidates=AsyncMock(return_value=[game]),
+            steam_reviews=AsyncMock(side_effect=CatalogError("unavailable")),
+            screenshot_for_game=AsyncMock(return_value="https://images.igdb.com/igdb/image/upload/t_screenshot_big/example.jpg"),
+        )
+        bot.ai = SimpleNamespace(choose_game=AsyncMock(return_value=(123, "Для компании отлично.", "Команда исследует станцию.")))
+        message = SimpleNamespace(
+            answer=AsyncMock(),
+            answer_photo=AsyncMock(return_value=SimpleNamespace(message_id=55)),
+        )
+        await bot._recommend_to_chat(1, None, message)
+        message.answer.assert_not_awaited()
+        message.answer_photo.assert_awaited_once()
+        caption = message.answer_photo.await_args.kwargs["caption"]
+        assert "Example" in caption and "Команда исследует станцию" in caption
+        assert "Не удалось получить отзывы Steam" not in caption
+        assert len(caption.encode("utf-16-le")) // 2 <= 1024
+        assert (await store.recommendation_for_message(1, 55))["game_id"] == 123
+        await store.close()
+
+    asyncio.run(scenario())
+
+
+def test_screenshot_send_failure_falls_back_to_one_text_message(tmp_path) -> None:
+    async def scenario() -> None:
+        store = Store(str(tmp_path / "bot.sqlite3"))
+        await store.open()
+        bot = GameBot.__new__(GameBot)
+        bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30)
+        bot.store = store
+        bot.catalog = SimpleNamespace(
+            candidates=AsyncMock(return_value=[{"id": 123, "name": "Example"}]),
+            steam_reviews=AsyncMock(return_value=None),
+            screenshot_for_game=AsyncMock(return_value="https://images.igdb.com/image.jpg"),
+        )
+        bot.ai = SimpleNamespace(choose_game=AsyncMock(return_value=(123, "Подойдёт для компании.", "")))
+        error = TelegramBadRequest(method=SendPhoto(chat_id=1, photo="bad"), message="wrong file")
+        message = SimpleNamespace(
+            answer=AsyncMock(return_value=SimpleNamespace(message_id=55)),
+            answer_photo=AsyncMock(side_effect=error),
+        )
+        await bot._recommend_to_chat(1, None, message)
+        message.answer_photo.assert_awaited_once()
+        message.answer.assert_awaited_once()
+        assert (await store.recommendation_for_message(1, 55))["game_id"] == 123
+        await store.close()
+
+    asyncio.run(scenario())
+
+
+def test_long_caption_keeps_facts_and_link_within_telegram_limit() -> None:
+    caption = _recommendation_caption(
+        "Example",
+        ["🎮" * 800, "Длинное описание " * 100, "Отзывы " * 100],
+        ["IGDB: 80/100 (8 оценок)", "https://store.steampowered.com/app/123/"],
+    )
+    assert len(caption.encode("utf-16-le")) // 2 <= 1024
+    assert "IGDB: 80/100 (8 оценок)" in caption
+    assert "https://store.steampowered.com/app/123/" in caption

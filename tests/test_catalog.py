@@ -33,6 +33,6 @@ def test_igdb_link_is_used_only_for_igdb_hosts() -> None:
 
 def test_screenshot_url_accepts_igdb_images_and_rejects_other_hosts() -> None:
     assert game_screenshot_url({"screenshots": [{"url": "//images.igdb.com/igdb/image/upload/t_thumb/abc.jpg"}]}) == (
-        "https://images.igdb.com/igdb/image/upload/t_thumb/abc.jpg"
+        "https://images.igdb.com/igdb/image/upload/t_screenshot_big/abc.jpg"
     )
     assert game_screenshot_url({"screenshots": [{"url": "https://example.com/image.jpg"}]}) is None

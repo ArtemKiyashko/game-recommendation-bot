@@ -6,7 +6,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from aiogram import Bot, Dispatcher, F
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -23,6 +23,35 @@ logger = logging.getLogger(__name__)
 
 class DailyLimitReached(RuntimeError):
     pass
+
+
+def _clip_text(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
+    if len(text.encode("utf-16-le")) // 2 <= limit:
+        return text
+    result = ""
+    for char in text:
+        if len((result + char).encode("utf-16-le")) // 2 > limit - 1:
+            break
+        result += char
+    return result.rstrip() + "…"
+
+
+def _recommendation_caption(title: str, paragraphs: list[str], facts: list[str]) -> str:
+    header = f"🎮 {_clip_text(title, 100)}"
+    footer = "\n".join(facts)
+    fixed = f"{header}\n\n{footer}"
+    remaining = max(0, 1024 - len(fixed.encode("utf-16-le")) // 2)
+    visible = [text for text in paragraphs if text]
+    parts = []
+    for index, text in enumerate(visible):
+        allowance = max(0, (remaining - 2 * (len(visible) - index)) // (len(visible) - index))
+        part = _clip_text(text, allowance)
+        if part:
+            parts.append(part)
+            remaining -= len(part.encode("utf-16-le")) // 2 + 2
+    return "\n\n".join([header, *parts, footer])
 
 
 class GameBot:
@@ -79,8 +108,27 @@ class GameBot:
     async def recommend_command(self, message: Message, command: CommandObject) -> None:
         if not self._chat_is_allowed(message.chat.id):
             return
-        await message.answer("Ща, гляну, что интересного есть для вашей компании 🎮")
+        await self._send_search_status(message, command.args)
         await self.recommend(message, command.args)
+
+    async def _send_search_status(self, message: Message, request: str | None) -> None:
+        try:
+            await self.bot.send_chat_action(message.chat.id, "typing")
+        except TelegramAPIError as exc:
+            logger.warning("Could not send typing indicator: %s", type(exc).__name__)
+        try:
+            if not await self.store.consume_ai_call(
+                message.chat.id, self.settings.max_ai_calls_per_chat_per_day - 1
+            ):
+                raise DailyLimitReached
+            status = await asyncio.wait_for(self.ai.search_status(request), timeout=4)
+        except DailyLimitReached:
+            logger.info("AI status skipped to reserve a request for recommendation")
+            status = "Сейчас посмотрю, что интересного найдётся 🎮"
+        except (AIServiceError, TimeoutError) as exc:
+            logger.warning("Could not generate search status: %s", type(exc).__name__)
+            status = "Сейчас посмотрю, что интересного найдётся 🎮"
+        await message.answer(status)
 
     async def _is_bot_reply(self, message: Message) -> bool:
         reply = message.reply_to_message
@@ -165,96 +213,79 @@ class GameBot:
         platforms = game_platforms(game)
         xbox = [name for name in platforms if "xbox" in name.casefold()]
         store_link = steam_url(game)
-        details = [
-            f"🎮 {game.get('name', 'Неизвестная игра')}",
-            "",
-            reason,
-        ]
-        if description_ru:
-            details.extend(["", description_ru])
+        paragraphs = [reason, description_ru]
+        facts = []
         rating = game.get("rating")
         count = game.get("rating_count")
         if isinstance(rating, (int, float)) and isinstance(count, int) and count > 0:
-            details.extend(["", f"IGDB: {rating:.0f}/100, оценок: {count}."])
+            facts.append(f"IGDB: {rating:.0f}/100 ({count} оценок)")
         critic_rating = game.get("aggregated_rating")
         critic_count = game.get("aggregated_rating_count")
         if isinstance(critic_rating, (int, float)) and isinstance(critic_count, int) and critic_count > 0:
-            details.append(f"Оценки критиков по IGDB: {critic_rating:.0f}/100, оценок: {critic_count}.")
-        steam_failed = False
+            facts.append(f"Критики по IGDB: {critic_rating:.0f}/100 ({critic_count} оценок)")
         try:
             steam = await self.catalog.steam_reviews(game)
         except CatalogError as exc:
-            logger.warning("Steam reviews unavailable: %s", type(exc).__name__)
+            logger.warning("Steam reviews unavailable: %s (cause: %s)", exc, type(exc.__cause__).__name__)
             steam = None
-            steam_failed = True
-            details.extend(["", "Не удалось получить отзывы Steam."])
         if steam is not None:
             total = steam.get("total_reviews")
             positive = steam.get("total_positive")
             if isinstance(total, int) and isinstance(positive, int) and total > 0:
-                details.extend(["", f"Steam: {positive}/{total} положительных отзывов (все типы покупок)."])
-            else:
-                details.extend(["", "Для игры нет доступной статистики отзывов Steam."])
+                facts.append(f"Steam: {positive}/{total} положительных отзывов (все типы покупок)")
             if steam["reviews"]:
                 try:
                     await self._check_limit(chat_id)
                     summary = await self.ai.review_summary(game, steam)
-                    details.append(f"Что пишут игроки (небольшая выборка): {summary}")
+                    paragraphs.append(f"По нескольким отзывам Steam: {summary}")
                 except DailyLimitReached:
-                    details.append("Не удалось составить краткий обзор отзывов: достигнут лимит ИИ-запросов.")
+                    logger.warning("Steam review summary skipped because daily limit is reached")
                 except AIServiceError as exc:
                     logger.warning("Steam review summary failed: %s", type(exc).__name__)
-                    details.append("Не удалось составить краткий обзор отзывов.")
-        elif not store_link and not steam_failed:
-            details.extend(["", "Отзывы Steam недоступны: ссылка на игру в Steam не указана в IGDB."])
-        elif not steam_failed:
-            details.extend(["", "Отзывы Steam недоступны для этой ссылки на магазин."])
         release_date = game.get("first_release_date")
         if isinstance(release_date, int) and not isinstance(release_date, bool):
             try:
                 release_year = datetime.fromtimestamp(release_date, timezone.utc).year
-                details.extend(["", f"Первый релиз по IGDB: {release_year}."])
+                facts.append(f"Релиз по IGDB: {release_year}")
             except (OverflowError, OSError, ValueError):
                 logger.warning("IGDB provided an invalid release date")
-        details.extend(["", "Кооператив на 3+ игроков указан в данных IGDB."])
+        facts.append("Кооператив на 3+ игроков по IGDB")
         if platforms:
-            details.extend(["", "Платформы по IGDB: " + ", ".join(platforms[:8])])
+            facts.append("Платформы по IGDB: " + _clip_text(", ".join(platforms[:8]), 100))
         else:
-            details.extend(["", "Платформы в каталоге не указаны."])
-        if xbox:
-            details.append("Xbox указан среди платформ.")
-        elif store_link:
-            details.append("Steam Deck: совместимость не подтверждена источником, проверьте перед покупкой.")
-        else:
-            details.append("Наличие в Xbox и совместимость со Steam Deck по этому источнику не подтверждены.")
-        if store_link:
-            details.append(store_link)
-        else:
-            info_link = igdb_url(game)
-            if info_link:
-                details.append(info_link)
-        details.extend(["", "Источник данных: IGDB."])
+            facts.append("Платформы в IGDB не указаны")
+        if not xbox and store_link:
+            facts.append("Steam Deck: совместимость не подтверждена, проверьте перед покупкой")
+        elif not xbox:
+            facts.append("Xbox и Steam Deck: наличие и совместимость не подтверждены")
+        link = store_link or igdb_url(game)
+        if link and len(link) <= 200:
+            facts.append(link)
+        caption = _recommendation_caption(str(game.get("name", "Неизвестная игра")), paragraphs, facts)
 
-        if reply_to:
-            sent = await reply_to.answer("\n".join(details), disable_web_page_preview=True)
-        else:
-            sent = await self.bot.send_message(chat_id, "\n".join(details), disable_web_page_preview=True)
-        await self.store.save_recommendation(chat_id, choice_id, str(game.get("name", "Unknown")), sent.message_id)
         try:
             image_url = await self.catalog.screenshot_for_game(choice_id)
         except CatalogError as exc:
             logger.warning("Could not retrieve IGDB screenshot: %s", type(exc).__name__)
-            return
+            image_url = None
+
+        sent = None
         if image_url:
             try:
-                await self.bot.send_photo(
-                    chat_id=chat_id,
-                    photo=image_url,
-                    caption="Скриншот из IGDB",
-                    reply_to_message_id=sent.message_id,
-                )
-            except TelegramAPIError as exc:
+                if reply_to:
+                    sent = await reply_to.answer_photo(photo=image_url, caption=caption, show_caption_above_media=True)
+                else:
+                    sent = await self.bot.send_photo(
+                        chat_id=chat_id, photo=image_url, caption=caption, show_caption_above_media=True
+                    )
+            except TelegramBadRequest as exc:
                 logger.warning("Could not attach IGDB screenshot: %s", type(exc).__name__)
+        if sent is None:
+            if reply_to:
+                sent = await reply_to.answer(caption, disable_web_page_preview=True)
+            else:
+                sent = await self.bot.send_message(chat_id, caption, disable_web_page_preview=True)
+        await self.store.save_recommendation(chat_id, choice_id, str(game.get("name", "Unknown")), sent.message_id)
 
     async def _check_limit(self, chat_id: int) -> None:
         if not await self.store.consume_ai_call(chat_id, self.settings.max_ai_calls_per_chat_per_day):
@@ -294,7 +325,7 @@ class GameBot:
             await message.answer(f"Принял, буду учитывать: {signal.strip()[:250]}")
             return
         if kind == "recommend":
-            await message.answer("Ща, гляну, что интересного есть для вашей компании 🎮")
+            await self._send_search_status(message, text)
             await self.recommend(message, text)
             return
         if kind == "chat" and addressed:

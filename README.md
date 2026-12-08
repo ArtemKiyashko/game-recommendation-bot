@@ -11,7 +11,7 @@ An MVP for recommending cooperative games to a Telegram group using IGDB metadat
 
 Copy `.env.example` to `.env` and fill in the credentials. Do not commit `.env`.
 
-The initial preference profile asks for cooperative games for at least 3 players, avoids MMOs and named mainstream competitive games, prefers Xbox, and treats Steam Deck compatibility as unverified unless a source can confirm it. The AI ranks only games whose IGDB data confirms a co-op capacity of 3 or more, translates the supplied game summary and recommendation reason into Russian, and attaches one IGDB screenshot when available. The initial profile can be changed in `src/gamebot/store.py`.
+The initial preference profile asks for cooperative games for at least 3 players, avoids MMOs and named mainstream competitive games, prefers Xbox, and treats Steam Deck compatibility as unverified unless a source can confirm it. The AI ranks only games whose IGDB data confirms a co-op capacity of 3 or more, summarizes the supplied game description and explains its choice in Russian, and includes one IGDB screenshot in the same message when available. Telegram limits photo captions to 1024 characters, so longer text is shortened. The initial profile can be changed in `src/gamebot/store.py`.
 
 ## Run locally
 
@@ -39,13 +39,15 @@ Set `MESSAGE_SCOPE=all` to have the bot inspect ordinary group messages for game
 
 SQLite keeps recommendation IDs and timestamps to avoid immediate repeats, plus explicit preferences and feedback signals needed for future recommendations. Explicit preferences are retained until the database is removed, and the most recent 20 feedback signals are passed to the model. It does not retain full conversation history. Keep the `data/` directory private and include it in backups.
 
-The bot can fetch IGDB ratings and, when an IGDB game has a Steam store link, Steam review counts and a small sample of positive and negative public reviews. It sends the review texts (without reviewer identities) to OpenAI for a short Russian paraphrase. Review samples are not representative of all players; unavailable data is reported rather than invented.
+The bot can fetch IGDB ratings and, when an IGDB game has a Steam store link, Steam review counts and a small sample of positive and negative public reviews. It sends the review texts (without reviewer identities) to OpenAI for a short Russian paraphrase. Review samples are not representative of all players; unavailable Steam review data is omitted and failures are logged.
 
 ## Schedule and costs
 
 `SCHEDULE_CRON` uses a standard five-field cron expression. The default is Friday at 18:00 UTC (`0 18 * * 5`); set `TIMEZONE` to an IANA timezone such as `Europe/Berlin` if desired. A chat is scheduled only after `/start`.
 
 The default model is `gpt-4.1-mini`. [OpenAI's pricing page](https://developers.openai.com/api/docs/pricing) currently lists $0.40 per million input tokens and $1.60 per million output tokens; actual cost depends on message and candidate sizes. `MAX_AI_CALLS_PER_CHAT_PER_DAY` defaults to 30 and limits requests per group, not dollars. Configure an appropriate spend limit or alert in the OpenAI project dashboard as an additional safeguard.
+
+On an interactive recommendation request, the bot shows a typing indicator and asks the AI for a short status message. It waits at most four seconds for that request, then uses a fallback message if needed. The status uses one AI call, but is skipped when only one daily call remains so the recommendation can still be generated. Scheduled recommendations do not generate a status.
 
 ## CI/CD and GitHub Container Registry
 

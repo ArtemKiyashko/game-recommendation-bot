@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+import json
 import random
 from urllib.parse import urlparse
 import re
@@ -63,7 +64,7 @@ def game_screenshot_url(game: dict) -> str | None:
             url = f"https:{url}"
         parsed = urlparse(url)
         if parsed.scheme == "https" and parsed.hostname == "images.igdb.com":
-            return url
+            return url.replace("/t_thumb/", "/t_screenshot_big/")
     return None
 
 
@@ -172,46 +173,40 @@ limit 500;
             return None
         app_id = match.group(1)
         reviews: list[dict] = []
+        summary = None
         try:
-            for review_type in ("positive", "negative"):
+            for review_type in (0, 1, 2):
                 response = await self.client.get(
-                    f"https://store.steampowered.com/appreviews/{app_id}",
-                    params={
-                        "json": 1,
-                        "language": "all",
-                        "purchase_type": "all",
+                    "https://api.steampowered.com/IUserReviewsService/GetAppReviews/v1/",
+                    params={"input_json": json.dumps({
+                        "appid": int(app_id),
+                        "languages": ["all"],
+                        "purchase_type": 1,
                         "review_type": review_type,
-                        "filter": "all",
-                        "num_per_page": 2,
-                    },
+                        "num_per_page": 1 if review_type == 0 else 2,
+                    })},
                 )
                 response.raise_for_status()
                 payload = response.json()
-                if not isinstance(payload, dict) or payload.get("success") != 1:
+                if not isinstance(payload, dict) or not isinstance(payload.get("response"), dict):
                     raise CatalogError("Steam returned an invalid reviews response")
-                samples = payload.get("reviews")
+                data = payload["response"]
+                if review_type == 0:
+                    summary = data.get("query_summary")
+                    continue
+                samples = data.get("reviews", [])
                 if not isinstance(samples, list):
                     raise CatalogError("Steam returned invalid review samples")
                 for review in samples:
                     if isinstance(review, dict) and isinstance(review.get("review"), str):
                         reviews.append({
-                            "positive": review_type == "positive",
+                            "positive": review_type == 1,
                             "text": review["review"][:500],
                         })
         except (httpx.HTTPError, ValueError) as exc:
             raise CatalogError("Could not retrieve Steam reviews") from exc
-        try:
-            response = await self.client.get(
-                f"https://store.steampowered.com/appreviews/{app_id}",
-                params={"json": 1, "language": "all", "purchase_type": "all", "review_type": "all", "num_per_page": 0},
-            )
-            response.raise_for_status()
-            payload = response.json()
-        except (httpx.HTTPError, ValueError) as exc:
-            raise CatalogError("Could not retrieve Steam review totals") from exc
-        if not isinstance(payload, dict) or payload.get("success") != 1 or not isinstance(payload.get("query_summary"), dict):
+        if not isinstance(summary, dict):
             raise CatalogError("Steam returned invalid review totals")
-        summary = payload["query_summary"]
         return {
             "total_reviews": summary.get("total_reviews"),
             "total_positive": summary.get("total_positive"),
