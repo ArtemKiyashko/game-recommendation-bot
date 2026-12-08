@@ -7,6 +7,8 @@ on:
       - main
     tags:
       - "v*"
+    paths-ignore:
+      - ".vscode/**"
   workflow_dispatch:
 
 permissions:
