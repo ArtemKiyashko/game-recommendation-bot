@@ -8,8 +8,11 @@ def test_requires_confirmed_coop_capacity_of_at_least_three() -> None:
     assert not supports_three_player_coop(
         {"multiplayer_modes": [{"onlinecoop": True, "onlinecoopmax": 2}]}
     )
-    assert not supports_three_player_coop(
+    assert supports_three_player_coop(
         {"multiplayer_modes": [{"onlinecoop": True, "onlinecoopmax": None}]}
+    )
+    assert not supports_three_player_coop(
+        {"multiplayer_modes": [{"onlinecoop": False, "onlinecoopmax": None}]}
     )
 
 

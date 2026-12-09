@@ -15,7 +15,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from gamebot.ai import AIService, AIServiceError
-from gamebot.catalog import CatalogError, IGDBCatalog, apply_hard_filters, game_platforms, igdb_url, steam_url
+from gamebot.catalog import CatalogError, IGDBCatalog, apply_hard_filters, coop_capacity_confirmed, game_platforms, igdb_url, steam_url
 from gamebot.config import Settings
 from gamebot.store import Store
 
@@ -202,10 +202,14 @@ class GameBot:
         preferences = await self.store.preferences_with_signals(chat_id)
         await self._check_limit(chat_id)
         plan = await self.ai.plan_search(request, preferences)
-        games = await self.catalog.candidates(plan["search"] or None)
-        games = apply_hard_filters(games, plan["exclude_genres"], plan["require_platforms"])
+        candidates = await self.catalog.candidates(plan["search"] or None)
+        games = apply_hard_filters(candidates, plan["exclude_genres"], plan["require_platforms"])
         recent_ids = {entry["game_id"] for entry in await self.store.recent_games(chat_id)}
         available = [game for game in games if game.get("id") not in recent_ids]
+        logger.info(
+            "Recommendation candidates: search=%s igdb=%d after_filters=%d available=%d",
+            bool(plan["search"]), len(candidates), len(games), len(available),
+        )
         if not available:
             available = games
         if not available:
@@ -279,7 +283,10 @@ class GameBot:
                 facts.append(f"Релиз по IGDB: {release_year}")
             except (OverflowError, OSError, ValueError):
                 logger.warning("IGDB provided an invalid release date")
-        facts.append("Кооператив на 3+ игроков по IGDB")
+        if coop_capacity_confirmed(game):
+            facts.append("Кооператив на 3+ игроков по IGDB")
+        else:
+            facts.append("Кооператив по IGDB есть, число игроков не указано")
         if platforms:
             facts.append("Платформы по IGDB: " + _clip_text(", ".join(platforms[:8]), 100))
         else:

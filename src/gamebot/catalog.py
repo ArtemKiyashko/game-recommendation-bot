@@ -15,6 +15,15 @@ def supports_three_player_coop(game: dict) -> bool:
     for mode in game.get("multiplayer_modes") or []:
         for coop_type in ("onlinecoop", "offlinecoop"):
             maximum = mode.get(f"{coop_type}max")
+            if mode.get(coop_type) is True and (maximum is None or (isinstance(maximum, int) and maximum >= 3)):
+                return True
+    return False
+
+
+def coop_capacity_confirmed(game: dict) -> bool:
+    for mode in game.get("multiplayer_modes") or []:
+        for coop_type in ("onlinecoop", "offlinecoop"):
+            maximum = mode.get(f"{coop_type}max")
             if mode.get(coop_type) is True and isinstance(maximum, int) and maximum >= 3:
                 return True
     return False
