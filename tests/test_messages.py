@@ -7,8 +7,10 @@ from aiogram.methods import SendPhoto
 
 from gamebot.ai import AIServiceError
 from gamebot.catalog import CatalogError
-from gamebot.main import GameBot, _recommendation_caption
+from gamebot.main import GameBot, _pick_weighted, _recommendation_caption
 from gamebot.store import Store
+
+PLAN = {"search": "", "exclude_genres": [], "require_platforms": []}
 
 
 def test_private_preferences_persist_and_group_scope_is_respected(tmp_path) -> None:
@@ -132,13 +134,15 @@ def test_recommendation_uses_preferences_and_reports_review_sources(tmp_path) ->
             screenshot_for_game=AsyncMock(return_value=None),
         )
         bot.ai = SimpleNamespace(
-            choose_game=AsyncMock(return_value=(123, "Для компании отлично.", "Команда исследует станцию.")),
+            plan_search=AsyncMock(return_value=PLAN),
+            score_games=AsyncMock(return_value={123: 90}),
+            explain_game=AsyncMock(return_value=("Для компании отлично.", "Команда исследует станцию.")),
             review_summary=AsyncMock(return_value="В одном отзыве хвалят кооператив."),
             web_reviews=AsyncMock(return_value="Критики ставят около 75, игроки ругают оптимизацию."),
         )
         message = SimpleNamespace(answer=AsyncMock(return_value=SimpleNamespace(message_id=55)))
         await bot._recommend_to_chat(1, None, message)
-        preferences = bot.ai.choose_game.await_args.args[1]
+        preferences = bot.ai.score_games.await_args.args[1]
         assert "Пожелание: Исключить симуляторы" in preferences
         text = message.answer.await_args.args[0]
         assert "IGDB: 80/100 (8 оценок)" in text
@@ -199,7 +203,9 @@ def test_recommendation_sends_photo_and_text_as_one_message(tmp_path) -> None:
             screenshot_for_game=AsyncMock(return_value="https://images.igdb.com/igdb/image/upload/t_screenshot_big/example.jpg"),
         )
         bot.ai = SimpleNamespace(
-            choose_game=AsyncMock(return_value=(123, "Для компании отлично.", "Команда исследует станцию.")),
+            plan_search=AsyncMock(return_value=PLAN),
+            score_games=AsyncMock(return_value={123: 90}),
+            explain_game=AsyncMock(return_value=("Для компании отлично.", "Команда исследует станцию.")),
             web_reviews=AsyncMock(return_value=None),
         )
         message = SimpleNamespace(
@@ -232,7 +238,9 @@ def test_screenshot_send_failure_falls_back_to_one_text_message(tmp_path) -> Non
             screenshot_for_game=AsyncMock(return_value="https://images.igdb.com/image.jpg"),
         )
         bot.ai = SimpleNamespace(
-            choose_game=AsyncMock(return_value=(123, "Подойдёт для компании.", "")),
+            plan_search=AsyncMock(return_value=PLAN),
+            score_games=AsyncMock(return_value={123: 90}),
+            explain_game=AsyncMock(return_value=("Подойдёт для компании.", "")),
             web_reviews=AsyncMock(return_value=None),
         )
         error = TelegramBadRequest(method=SendPhoto(chat_id=1, photo="bad"), message="wrong file")
@@ -258,3 +266,13 @@ def test_long_caption_keeps_facts_and_link_within_telegram_limit() -> None:
     assert len(caption.encode("utf-16-le")) // 2 <= 1024
     assert "IGDB: 80/100 (8 оценок)" in caption
     assert "https://store.steampowered.com/app/123/" in caption
+
+
+def test_weighted_pick_favours_higher_scores_and_skips_zero_scores() -> None:
+    import random
+
+    rng = random.Random(1)
+    picks = [_pick_weighted({1: 90, 2: 40, 3: 0}, rng) for _ in range(2000)]
+    assert 3 not in picks
+    assert picks.count(1) > picks.count(2) > 0
+    assert _pick_weighted({1: 0}, rng) is None

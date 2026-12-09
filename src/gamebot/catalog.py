@@ -30,6 +30,21 @@ def is_excluded_game(game: dict) -> bool:
     )
 
 
+def apply_hard_filters(games: list[dict], excluded_genres: list[str], required_platforms: list[str]) -> list[dict]:
+    excluded = [genre.casefold() for genre in excluded_genres if genre]
+    required = [platform.casefold() for platform in required_platforms if platform]
+    result = []
+    for game in games:
+        genres = [str(genre.get("name", "")).casefold() for genre in game.get("genres") or [] if isinstance(genre, dict)]
+        if any(any(term in genre for genre in genres) for term in excluded):
+            continue
+        platforms = [name.casefold() for name in game_platforms(game)]
+        if required and not all(any(term in name for name in platforms) for term in required):
+            continue
+        result.append(game)
+    return result
+
+
 def game_platforms(game: dict) -> list[str]:
     return [str(platform["name"]) for platform in game.get("platforms") or [] if platform.get("name")]
 
@@ -106,16 +121,21 @@ class IGDBCatalog:
         self._token_expires_at = datetime.now(timezone.utc) + timedelta(seconds=max(0, expires_in - 60))
         return token
 
-    async def candidates(self) -> list[dict]:
+    async def candidates(self, search_text: str | None = None) -> list[dict]:
         token = await self._token()
-        query = """
-fields id,name,summary,url,platforms.name,game_modes.name,genres.name,
+        search_clause = ""
+        limit = 500
+        if search_text:
+            search_clause = f'search "{search_text.replace(chr(34), "")[:100]}";\n'
+            limit = 100
+        query = f"""
+{search_clause}fields id,name,summary,url,platforms.name,game_modes.name,genres.name,
        first_release_date,rating,rating_count,aggregated_rating,aggregated_rating_count,
        multiplayer_modes.onlinecoop,multiplayer_modes.onlinecoopmax,
        multiplayer_modes.offlinecoop,multiplayer_modes.offlinecoopmax,
        websites.url;
 where multiplayer_modes != null;
-limit 500;
+limit {limit};
 """
         try:
             response = await self.client.post(
@@ -141,7 +161,8 @@ limit 500;
             and supports_three_player_coop(game)
             and not is_excluded_game(game)
         ]
-        random.SystemRandom().shuffle(eligible)
+        if not search_text:
+            random.SystemRandom().shuffle(eligible)
         return eligible
 
     async def screenshot_for_game(self, game_id: int) -> str | None:

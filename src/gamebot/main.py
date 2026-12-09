@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import math
+import random
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,13 +15,25 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from gamebot.ai import AIService, AIServiceError
-from gamebot.catalog import CatalogError, IGDBCatalog, game_platforms, igdb_url, steam_url
+from gamebot.catalog import CatalogError, IGDBCatalog, apply_hard_filters, game_platforms, igdb_url, steam_url
 from gamebot.config import Settings
 from gamebot.store import Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 FALLBACK_STATUS = "Ща гляну, что по пацанским меркам зайдёт 🎮"
+CANDIDATE_POOL_SIZE = 100
+CHOICE_SAMPLE_SIZE = 30
+# Lower values make the best-scored games win more often; higher values give more surprises.
+SCORE_TEMPERATURE = 15
+
+
+def _pick_weighted(scores: dict[int, int], rng: random.Random) -> int | None:
+    candidates = [(game_id, score) for game_id, score in scores.items() if score > 0]
+    if not candidates:
+        return None
+    weights = [math.exp(score / SCORE_TEMPERATURE) for _, score in candidates]
+    return rng.choices([game_id for game_id, _ in candidates], weights=weights, k=1)[0]
 
 
 class DailyLimitReached(RuntimeError):
@@ -185,7 +199,11 @@ class GameBot:
         if not self._chat_is_allowed(chat_id):
             return
         await self.store.ensure_chat(chat_id)
-        games = await self.catalog.candidates()
+        preferences = await self.store.preferences_with_signals(chat_id)
+        await self._check_limit(chat_id)
+        plan = await self.ai.plan_search(request, preferences)
+        games = await self.catalog.candidates(plan["search"] or None)
+        games = apply_hard_filters(games, plan["exclude_genres"], plan["require_platforms"])
         recent_ids = {entry["game_id"] for entry in await self.store.recent_games(chat_id)}
         available = [game for game in games if game.get("id") not in recent_ids]
         if not available:
@@ -198,19 +216,21 @@ class GameBot:
                 await self.bot.send_message(chat_id, text)
             return
 
+        pool = available[:CANDIDATE_POOL_SIZE]
+        sample = random.SystemRandom().sample(pool, min(CHOICE_SAMPLE_SIZE, len(pool)))
         await self._check_limit(chat_id)
-        choice_id, reason, description_ru = await self.ai.choose_game(
-            available,
-            await self.store.preferences_with_signals(chat_id),
-            request,
-        )
+        scores = await self.ai.score_games(sample, preferences, request)
+        choice_id = _pick_weighted(scores, random.SystemRandom())
         if choice_id is None:
+            text = "Пока не нашёл игру, которая реально подходит под запрос. Попробуйте уточнить пожелания."
             if reply_to:
-                await reply_to.answer(reason)
+                await reply_to.answer(text)
             else:
-                await self.bot.send_message(chat_id, reason)
+                await self.bot.send_message(chat_id, text)
             return
         game = next(game for game in available if game.get("id") == choice_id)
+        await self._check_limit(chat_id)
+        reason, description_ru = await self.ai.explain_game(game, preferences, request)
         platforms = game_platforms(game)
         xbox = [name for name in platforms if "xbox" in name.casefold()]
         store_link = steam_url(game)

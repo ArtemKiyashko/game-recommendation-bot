@@ -4,47 +4,48 @@ from types import SimpleNamespace
 from gamebot.ai import AIService
 
 
-def test_choose_game_returns_russian_reason_and_translation(monkeypatch) -> None:
+def test_score_games_keeps_only_valid_ids_and_scores(monkeypatch) -> None:
     async def scenario() -> None:
         service = AIService("test-key", "test-model")
 
         async def fake_completion(system: str, user: str) -> dict:
             return {
-                "game_id": 1,
-                "reason": "Подходит для совместной игры.",
-                "description_ru": "Команда исследует заброшенную станцию.",
+                "scores": [
+                    {"game_id": 1, "score": 85},
+                    {"game_id": 2, "score": 150},
+                    {"game_id": 3, "score": 40},
+                    {"game_id": 99, "score": 90},
+                    {"game_id": 1, "score": "70"},
+                ]
             }
 
         monkeypatch.setattr(service, "_json_completion", fake_completion)
         try:
-            result = await service.choose_game(
-                [{"id": 1, "name": "Example", "summary": "A team explores an abandoned station."}],
-                [],
-                None,
-            )
-            assert result == (
-                1,
+            games = [{"id": 1}, {"id": 2}, {"id": 3}]
+            assert await service.score_games(games, [], None) == {1: 85, 3: 40}
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
+def test_explain_game_returns_russian_reason_and_translation(monkeypatch) -> None:
+    async def scenario() -> None:
+        service = AIService("test-key", "test-model")
+
+        async def fake_completion(system: str, user: str) -> dict:
+            return {"reason": "Подходит для совместной игры.", "description_ru": "Команда исследует станцию."}
+
+        monkeypatch.setattr(service, "_json_completion", fake_completion)
+        try:
+            game = {"id": 1, "name": "Example", "summary": "A team explores an abandoned station."}
+            assert await service.explain_game(game, [], None) == (
                 "Подходит для совместной игры.",
-                "Команда исследует заброшенную станцию.",
+                "Команда исследует станцию.",
             )
-
-            async def missing_summary_completion(system: str, user: str) -> dict:
-                return {
-                    "game_id": 2,
-                    "reason": "Хорошо подходит компании.",
-                    "description_ru": "Описание, которого нет в источнике.",
-                }
-
-            monkeypatch.setattr(service, "_json_completion", missing_summary_completion)
-            result = await service.choose_game([{"id": 2, "name": "Another example"}], [], None)
-            assert result == (2, "Хорошо подходит компании.", "")
-
-            async def no_match_completion(system: str, user: str) -> dict:
-                return {"game_id": None, "reason": "Пока нет подходящего варианта.", "description_ru": ""}
-
-            monkeypatch.setattr(service, "_json_completion", no_match_completion)
-            assert await service.choose_game([{"id": 2, "name": "Another example"}], [], None) == (
-                None, "Пока нет подходящего варианта.", ""
+            assert await service.explain_game({"id": 2, "name": "Another"}, [], None) == (
+                "Подходит для совместной игры.",
+                "",
             )
         finally:
             await service.close()
@@ -64,7 +65,9 @@ def test_web_reviews_uses_web_search_and_treats_empty_answer_as_none() -> None:
         service.client.responses.create = fake_create
         try:
             assert await service.web_reviews("Example") == "Оценки нормальные."
-            assert calls[0]["tools"] == [{"type": "web_search"}]
+            assert calls[0]["tools"] == [
+                {"type": "web_search", "filters": {"allowed_domains": ["metacritic.com", "opencritic.com"]}}
+            ]
             assert calls[0]["input"] == "Игра: Example"
 
             async def empty_create(**kwargs):
