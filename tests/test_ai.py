@@ -4,6 +4,32 @@ from types import SimpleNamespace
 from gamebot.ai import AIService
 
 
+def test_plan_search_keeps_only_items_grounded_in_user_text(monkeypatch) -> None:
+    async def scenario() -> None:
+        service = AIService("test-key", "test-model")
+
+        async def fake_completion(system: str, user: str) -> dict:
+            return {
+                "search": "Warhammer 40,000",
+                "exclude_genres": [
+                    {"genre": "Simulator", "evidence": "без симов и стройки"},
+                    {"genre": "Shooter", "evidence": "шутеры"},
+                    {"genre": "Role-playing (RPG)", "evidence": "without quote"},
+                ],
+                "require_platforms": [{"platform": "Xbox", "evidence": "желательно на хбокс"}],
+            }
+
+        monkeypatch.setattr(service, "_json_completion", fake_completion)
+        try:
+            plan = await service.plan_search("ваха", ["Без симов и стройки", "желательно на хбокс"])
+            assert plan["exclude_genres"] == ["Simulator"]
+            assert plan["require_platforms"] == ["Xbox"]
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
 def test_score_games_keeps_only_valid_ids_and_scores(monkeypatch) -> None:
     async def scenario() -> None:
         service = AIService("test-key", "test-model")

@@ -48,7 +48,7 @@ def apply_hard_filters(games: list[dict], excluded_genres: list[str], required_p
         if any(any(term in genre for genre in genres) for term in excluded):
             continue
         platforms = [name.casefold() for name in game_platforms(game)]
-        if required and not all(any(term in name for name in platforms) for term in required):
+        if required and not any(any(term in name for name in platforms) for term in required):
             continue
         result.append(game)
     return result

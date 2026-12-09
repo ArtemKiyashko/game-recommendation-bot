@@ -41,6 +41,7 @@ def test_hard_filters_drop_excluded_genres_and_require_platforms() -> None:
         {"id": 3, "genres": [{"name": "Shooter"}], "platforms": [{"name": "PC (Microsoft Windows)"}]},
     ]
     assert [g["id"] for g in apply_hard_filters(games, ["simulator"], ["Xbox"])] == [1]
+    assert [g["id"] for g in apply_hard_filters(games, [], ["Xbox", "PC"])] == [1, 2, 3]
 
 
 def test_screenshot_url_accepts_igdb_images_and_rejects_other_hosts() -> None:
