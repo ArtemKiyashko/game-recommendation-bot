@@ -20,6 +20,8 @@ from gamebot.config import Settings
 from gamebot.store import Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+# httpx logs full request URLs, including the Twitch client_secret query parameter.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
 FALLBACK_STATUS = "Ща гляну, что по пацанским меркам зайдёт 🎮"
 CANDIDATE_POOL_SIZE = 100
@@ -202,6 +204,10 @@ class GameBot:
         preferences = await self.store.preferences_with_signals(chat_id)
         await self._check_limit(chat_id)
         plan = await self.ai.plan_search(request, preferences)
+        logger.info(
+            "Search plan: search=%s exclude_genres=%s require_platforms=%s",
+            plan["search"], plan["exclude_genres"], plan["require_platforms"],
+        )
         candidates = await self.catalog.candidates(plan["search"] or None)
         games = apply_hard_filters(candidates, plan["exclude_genres"], plan["require_platforms"])
         recent_ids = {entry["game_id"] for entry in await self.store.recent_games(chat_id)}
