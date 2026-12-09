@@ -10,7 +10,7 @@ from gamebot.catalog import CatalogError
 from gamebot.main import GameBot, _pick_weighted, _recommendation_caption
 from gamebot.store import Store
 
-PLAN = {"search": "", "exclude_genres": [], "require_platforms": []}
+PLAN = {"search": "", "titles": [], "exclude_genres": [], "require_platforms": []}
 
 
 def test_private_preferences_persist_and_group_scope_is_respected(tmp_path) -> None:

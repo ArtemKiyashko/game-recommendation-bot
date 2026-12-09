@@ -1,4 +1,14 @@
-from gamebot.catalog import apply_hard_filters, game_screenshot_url, igdb_url, is_excluded_game, steam_url, supports_three_player_coop
+import asyncio
+
+from gamebot.catalog import (
+    IGDBCatalog,
+    apply_hard_filters,
+    game_screenshot_url,
+    igdb_url,
+    is_excluded_game,
+    steam_url,
+    supports_three_player_coop,
+)
 
 
 def test_requires_confirmed_coop_capacity_of_at_least_three() -> None:
@@ -49,3 +59,23 @@ def test_screenshot_url_accepts_igdb_images_and_rejects_other_hosts() -> None:
         "https://images.igdb.com/igdb/image/upload/t_screenshot_big/abc.jpg"
     )
     assert game_screenshot_url({"screenshots": [{"url": "https://example.com/image.jpg"}]}) is None
+
+
+def test_candidates_by_titles_deduplicates_games_found_by_several_titles() -> None:
+    async def scenario() -> None:
+        catalog = IGDBCatalog("id", "secret")
+        queries: list[str] = []
+
+        async def fake_eligible(search_clause: str, limit: int) -> list[dict]:
+            queries.append(search_clause)
+            return [{"id": 320140, "name": "Subnautica 2"}] if "Subnautica" in search_clause else []
+
+        catalog._eligible_games = fake_eligible
+        try:
+            games = await catalog.candidates_by_titles(["Subnautica 2", "subnautica 2", ""])
+            assert [game["id"] for game in games] == [320140]
+            assert len(queries) == 2
+        finally:
+            await catalog.close()
+
+    asyncio.run(scenario())

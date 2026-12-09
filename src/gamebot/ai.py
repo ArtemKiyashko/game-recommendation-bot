@@ -202,18 +202,23 @@ class AIService:
             "require_platforms: platforms such as 'Xbox' or 'PC' that the group strictly requires, not a mere preference. "
             "Every item in exclude_genres and require_platforms MUST have an 'evidence' field: a verbatim quote copied "
             "exactly from the request or a preference that justifies it. Omit the item if you cannot quote such evidence. "
-            'Return JSON {"search": string, "exclude_genres": [{"genre": string, "evidence": string}], '
+            "titles: up to 12 real game titles from your own knowledge that fit the request (including themes such as "
+            "'underwater exploration') and the chat preferences, preferring well-known co-op games. The catalog verifies "
+            "them, so do not add facts about the games; use an empty list if nothing fits. "
+            'Return JSON {"search": string, "titles": [strings], "exclude_genres": [{"genre": string, "evidence": string}], '
             '"require_platforms": [{"platform": string, "evidence": string}]}.',
             json.dumps({"request": (request or "")[:300], "preferences": preferences}, ensure_ascii=False),
         )
         search = result.get("search")
+        titles = result.get("titles", [])
         excluded = result.get("exclude_genres")
         required = result.get("require_platforms")
-        if not isinstance(search, str) or not isinstance(excluded, list) or not isinstance(required, list):
+        if not isinstance(search, str) or not isinstance(titles, list) or not isinstance(excluded, list) or not isinstance(required, list):
             raise AIServiceError("The AI returned an invalid search plan")
         source = " ".join([request or "", *preferences]).lower()
         return {
             "search": search.strip()[:100],
+            "titles": [title.strip()[:100] for title in titles if isinstance(title, str) and title.strip()][:12],
             "exclude_genres": _grounded(excluded, "genre", source)[:10],
             "require_platforms": _grounded(required, "platform", source)[:5],
         }

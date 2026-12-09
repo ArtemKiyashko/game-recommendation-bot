@@ -30,6 +30,29 @@ def test_plan_search_keeps_only_items_grounded_in_user_text(monkeypatch) -> None
     asyncio.run(scenario())
 
 
+def test_plan_search_cleans_title_suggestions(monkeypatch) -> None:
+    async def scenario() -> None:
+        service = AIService("test-key", "test-model")
+
+        async def fake_completion(system: str, user: str) -> dict:
+            return {
+                "search": "",
+                "titles": ["  Subnautica 2  ", "", 42, "Subnautica 2", *[f"Game {i}" for i in range(20)]],
+                "exclude_genres": [],
+                "require_platforms": [],
+            }
+
+        monkeypatch.setattr(service, "_json_completion", fake_completion)
+        try:
+            plan = await service.plan_search("подводные исследования", [])
+            assert plan["titles"][:2] == ["Subnautica 2", "Subnautica 2"]
+            assert len(plan["titles"]) == 12
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
+
+
 def test_score_games_keeps_only_valid_ids_and_scores(monkeypatch) -> None:
     async def scenario() -> None:
         service = AIService("test-key", "test-model")

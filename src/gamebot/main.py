@@ -208,13 +208,16 @@ class GameBot:
             "Search plan: search=%s exclude_genres=%s require_platforms=%s",
             plan["search"], plan["exclude_genres"], plan["require_platforms"],
         )
+        title_games = await self.catalog.candidates_by_titles(plan["titles"]) if plan["titles"] else []
         candidates = await self.catalog.candidates(plan["search"] or None)
+        merged = {game["id"]: game for game in [*title_games, *candidates]}
+        candidates = list(merged.values())
         games = apply_hard_filters(candidates, plan["exclude_genres"], plan["require_platforms"])
         recent_ids = {entry["game_id"] for entry in await self.store.recent_games(chat_id)}
         available = [game for game in games if game.get("id") not in recent_ids]
         logger.info(
-            "Recommendation candidates: search=%s igdb=%d after_filters=%d available=%d",
-            bool(plan["search"]), len(candidates), len(games), len(available),
+            "Recommendation candidates: titles=%d matched=%d search=%s igdb=%d after_filters=%d available=%d",
+            len(plan["titles"]), len(title_games), bool(plan["search"]), len(candidates), len(games), len(available),
         )
         if not available:
             available = games
@@ -272,7 +275,7 @@ class GameBot:
             except DailyLimitReached:
                 logger.warning("Web review search skipped because daily limit is reached")
             except AIServiceError as exc:
-                logger.warning("Web review search failed: %s", type(exc).__name__)
+                logger.warning("Web review search failed: %s (%s)", exc, type(exc.__cause__).__name__)
         steam_reviews = steam["reviews"] if steam is not None else []
         if steam_reviews or web_notes:
             try:

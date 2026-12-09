@@ -92,6 +92,10 @@ def game_screenshot_url(game: dict) -> str | None:
     return None
 
 
+def _clean_search(text: str) -> str:
+    return text.replace('"', "").strip()
+
+
 class IGDBCatalog:
     def __init__(self, client_id: str, client_secret: str) -> None:
         self.client_id = client_id
@@ -131,12 +135,28 @@ class IGDBCatalog:
         return token
 
     async def candidates(self, search_text: str | None = None) -> list[dict]:
-        token = await self._token()
         search_clause = ""
         limit = 500
         if search_text:
-            search_clause = f'search "{search_text.replace(chr(34), "")[:100]}";\n'
+            search_clause = f'search "{_clean_search(search_text)[:100]}";\n'
             limit = 100
+        eligible = await self._eligible_games(search_clause, limit)
+        if not search_text:
+            random.SystemRandom().shuffle(eligible)
+        return eligible
+
+    async def candidates_by_titles(self, titles: list[str]) -> list[dict]:
+        found: dict[int, dict] = {}
+        for title in titles:
+            cleaned = _clean_search(title)[:100]
+            if not cleaned:
+                continue
+            for game in await self._eligible_games(f'search "{cleaned}";\n', 3):
+                found.setdefault(game["id"], game)
+        return list(found.values())
+
+    async def _eligible_games(self, search_clause: str, limit: int) -> list[dict]:
+        token = await self._token()
         query = f"""
 {search_clause}fields id,name,summary,url,platforms.name,game_modes.name,genres.name,
        first_release_date,rating,rating_count,aggregated_rating,aggregated_rating_count,
@@ -163,16 +183,14 @@ limit {limit};
 
         if not isinstance(games, list):
             raise CatalogError("IGDB returned an invalid games response")
-        eligible = [
+        return [
             game
             for game in games
             if isinstance(game, dict)
+            and isinstance(game.get("id"), int)
             and supports_three_player_coop(game)
             and not is_excluded_game(game)
         ]
-        if not search_text:
-            random.SystemRandom().shuffle(eligible)
-        return eligible
 
     async def screenshot_for_game(self, game_id: int) -> str | None:
         token = await self._token()
