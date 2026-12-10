@@ -95,6 +95,7 @@ def test_recommend_command_acknowledges_before_search() -> None:
         bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30)
         bot.bot = SimpleNamespace(send_chat_action=AsyncMock())
         bot.store = SimpleNamespace(consume_ai_call=AsyncMock(return_value=True))
+        bot._recent_statuses = {}
         bot.ai = SimpleNamespace(search_status=AsyncMock(return_value="Гляну, какие ужасы завезли!"))
         message = SimpleNamespace(chat=SimpleNamespace(id=1), answer=AsyncMock())
 
@@ -105,7 +106,7 @@ def test_recommend_command_acknowledges_before_search() -> None:
         bot.recommend = recommend
         await bot.recommend_command(message, SimpleNamespace(args="страшилки"))
         bot.bot.send_chat_action.assert_awaited_once_with(1, "typing")
-        bot.ai.search_status.assert_awaited_once_with("страшилки")
+        bot.ai.search_status.assert_awaited_once_with("страшилки", [])
         assert message.answer.await_args.args[0] == "Гляну, какие ужасы завезли!"
 
     asyncio.run(scenario())
@@ -131,6 +132,7 @@ def test_recommendation_uses_preferences_and_reports_review_sources(tmp_path) ->
                 "total_reviews": 10, "total_positive": 7,
                 "reviews": [{"positive": True, "text": "Good"}],
             }),
+            steam_deck_status=AsyncMock(return_value="проверено (Verified)"),
             screenshot_for_game=AsyncMock(return_value=None),
         )
         bot.ai = SimpleNamespace(
@@ -165,10 +167,29 @@ def test_status_falls_back_when_ai_unavailable() -> None:
         bot.bot = SimpleNamespace(send_chat_action=AsyncMock())
         bot.settings = SimpleNamespace(max_ai_calls_per_chat_per_day=30)
         bot.store = SimpleNamespace(consume_ai_call=AsyncMock(return_value=True))
+        bot._recent_statuses = {}
         bot.ai = SimpleNamespace(search_status=AsyncMock(side_effect=AIServiceError("unavailable")))
         message = SimpleNamespace(chat=SimpleNamespace(id=1), answer=AsyncMock())
         await bot._send_search_status(message, None)
         message.answer.assert_awaited_once()
+
+    asyncio.run(scenario())
+
+
+def test_status_avoids_repeating_previous_message_in_chat() -> None:
+    async def scenario() -> None:
+        bot = GameBot.__new__(GameBot)
+        bot.bot = SimpleNamespace(send_chat_action=AsyncMock())
+        bot.settings = SimpleNamespace(max_ai_calls_per_chat_per_day=30)
+        bot.store = SimpleNamespace(consume_ai_call=AsyncMock(return_value=True))
+        bot._recent_statuses = {1: ["Первый статус"]}
+        bot.ai = SimpleNamespace(search_status=AsyncMock(side_effect=AIServiceError("unavailable")))
+        message = SimpleNamespace(chat=SimpleNamespace(id=1), answer=AsyncMock())
+        for _ in range(20):
+            await bot._send_search_status(message, None)
+        sent = [call.args[0] for call in message.answer.await_args_list]
+        assert all(left != right for left, right in zip(sent, sent[1:]))
+        assert bot.ai.search_status.await_args_list[0].args[1] == ["Первый статус"]
 
     asyncio.run(scenario())
 
@@ -179,6 +200,7 @@ def test_status_preserves_final_ai_call_for_recommendation() -> None:
         bot.bot = SimpleNamespace(send_chat_action=AsyncMock())
         bot.settings = SimpleNamespace(max_ai_calls_per_chat_per_day=1)
         bot.store = SimpleNamespace(consume_ai_call=AsyncMock(return_value=False))
+        bot._recent_statuses = {}
         bot.ai = SimpleNamespace(search_status=AsyncMock())
         message = SimpleNamespace(chat=SimpleNamespace(id=1), answer=AsyncMock())
         await bot._send_search_status(message, None)
@@ -200,6 +222,7 @@ def test_recommendation_sends_photo_and_text_as_one_message(tmp_path) -> None:
         bot.catalog = SimpleNamespace(
             candidates=AsyncMock(return_value=[game]),
             steam_reviews=AsyncMock(side_effect=CatalogError("unavailable")),
+            steam_deck_status=AsyncMock(return_value=None),
             screenshot_for_game=AsyncMock(return_value="https://images.igdb.com/igdb/image/upload/t_screenshot_big/example.jpg"),
         )
         bot.ai = SimpleNamespace(
@@ -235,6 +258,7 @@ def test_screenshot_send_failure_falls_back_to_one_text_message(tmp_path) -> Non
         bot.catalog = SimpleNamespace(
             candidates=AsyncMock(return_value=[{"id": 123, "name": "Example"}]),
             steam_reviews=AsyncMock(return_value=None),
+            steam_deck_status=AsyncMock(return_value=None),
             screenshot_for_game=AsyncMock(return_value="https://images.igdb.com/image.jpg"),
         )
         bot.ai = SimpleNamespace(

@@ -114,9 +114,7 @@ def test_web_reviews_uses_web_search_and_treats_empty_answer_as_none() -> None:
         service.client.responses.create = fake_create
         try:
             assert await service.web_reviews("Example") == "Оценки нормальные."
-            assert calls[0]["tools"] == [
-                {"type": "web_search", "filters": {"allowed_domains": ["metacritic.com", "opencritic.com"]}}
-            ]
+            assert calls[0]["tools"] == [{"type": "web_search"}]
             assert calls[0]["input"] == "Игра: Example"
 
             async def empty_create(**kwargs):

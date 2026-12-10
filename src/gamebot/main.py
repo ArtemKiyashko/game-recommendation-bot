@@ -23,7 +23,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 # httpx logs full request URLs, including the Twitch client_secret query parameter.
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger(__name__)
-FALLBACK_STATUS = "Ща гляну, что по пацанским меркам зайдёт 🎮"
+FALLBACK_STATUSES = (
+    "Ща гляну, что по пацанским меркам зайдёт 🎮",
+    "Так, листаю каталог, не уходите 🕹️",
+    "Сейчас найду то, от чего вы не отвертитесь 🎲",
+    "Минутку, перебираю игры под ваш тюн 🔍",
+    "Окей, роюсь в IGDB, держитесь 🧭",
+)
+STATUS_HISTORY_SIZE = 5
 CANDIDATE_POOL_SIZE = 100
 CHOICE_SAMPLE_SIZE = 30
 # Lower values make the best-scored games win more often; higher values give more surprises.
@@ -81,6 +88,7 @@ class GameBot:
         self.ai = AIService(settings.openai_api_key, settings.openai_model)
         self.bot_id: int | None = None
         self.bot_username: str | None = None
+        self._recent_statuses: dict[int, list[str]] = {}
         self._register_handlers()
 
     def _register_handlers(self) -> None:
@@ -138,14 +146,24 @@ class GameBot:
                 message.chat.id, self.settings.max_ai_calls_per_chat_per_day - 1
             ):
                 raise DailyLimitReached
-            status = await asyncio.wait_for(self.ai.search_status(request), timeout=4)
+            status = await asyncio.wait_for(
+                self.ai.search_status(request, list(self._recent_statuses.get(message.chat.id, []))), timeout=4
+            )
         except DailyLimitReached:
             logger.info("AI status skipped to reserve a request for recommendation")
-            status = FALLBACK_STATUS
+            status = self._fallback_status(message.chat.id)
         except (AIServiceError, TimeoutError) as exc:
             logger.warning("Could not generate search status: %s", type(exc).__name__)
-            status = FALLBACK_STATUS
+            status = self._fallback_status(message.chat.id)
+        history = self._recent_statuses.setdefault(message.chat.id, [])
+        history.append(status)
+        del history[:-STATUS_HISTORY_SIZE]
         await message.answer(status)
+
+    def _fallback_status(self, chat_id: int) -> str:
+        last = self._recent_statuses.get(chat_id, [])[-1:]
+        choices = [status for status in FALLBACK_STATUSES if status not in last]
+        return random.choice(choices)
 
     async def _is_bot_reply(self, message: Message) -> bool:
         reply = message.reply_to_message
@@ -262,6 +280,16 @@ class GameBot:
         except CatalogError as exc:
             logger.warning("Steam reviews unavailable: %s (cause: %s)", exc, type(exc.__cause__).__name__)
             steam = None
+        deck_status = None
+        if store_link:
+            try:
+                deck_status = await self.catalog.steam_deck_status(game)
+            except CatalogError as exc:
+                logger.warning("Steam Deck status unavailable: %s (cause: %s)", exc, type(exc.__cause__).__name__)
+        if deck_status:
+            facts.append(f"Steam Deck: {deck_status}")
+        elif store_link:
+            facts.append("Steam Deck: в Steam статуса нет")
         if steam is not None:
             total = steam.get("total_reviews")
             positive = steam.get("total_positive")
@@ -300,10 +328,8 @@ class GameBot:
             facts.append("Платформы по IGDB: " + _clip_text(", ".join(platforms[:8]), 100))
         else:
             facts.append("Платформы в IGDB не указаны")
-        if not xbox and store_link:
-            facts.append("Steam Deck: совместимость не подтверждена, проверьте перед покупкой")
-        elif not xbox:
-            facts.append("Xbox и Steam Deck: наличие и совместимость не подтверждены")
+        if not xbox:
+            facts.append("Xbox: наличие не подтверждено по IGDB")
         link = store_link or igdb_url(game)
         if link and len(link) <= 200:
             facts.append(link)

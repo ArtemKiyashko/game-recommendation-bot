@@ -1,5 +1,7 @@
 import asyncio
 
+import httpx
+
 from gamebot.catalog import (
     IGDBCatalog,
     apply_hard_filters,
@@ -75,6 +77,29 @@ def test_candidates_by_titles_deduplicates_games_found_by_several_titles() -> No
             games = await catalog.candidates_by_titles(["Subnautica 2", "subnautica 2", ""])
             assert [game["id"] for game in games] == [320140]
             assert len(queries) == 2
+        finally:
+            await catalog.close()
+
+    asyncio.run(scenario())
+
+
+def test_steam_deck_status_maps_verified_and_unknown_categories() -> None:
+    async def scenario() -> None:
+        categories = {"123": 3, "456": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            category = categories[request.url.params["nAppID"]]
+            return httpx.Response(200, json={"success": 1, "results": {"resolved_category": category}})
+
+        catalog = IGDBCatalog("id", "secret")
+        await catalog.client.aclose()
+        catalog.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        try:
+            verified = {"websites": [{"url": "https://store.steampowered.com/app/123/game"}]}
+            unknown = {"websites": [{"url": "https://store.steampowered.com/app/456/game"}]}
+            assert await catalog.steam_deck_status(verified) == "проверено (Verified)"
+            assert await catalog.steam_deck_status(unknown) is None
+            assert await catalog.steam_deck_status({"websites": []}) is None
         finally:
             await catalog.close()
 

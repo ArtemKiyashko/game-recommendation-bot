@@ -58,6 +58,9 @@ def game_platforms(game: dict) -> list[str]:
     return [str(platform["name"]) for platform in game.get("platforms") or [] if platform.get("name")]
 
 
+STEAM_DECK_CATEGORIES = {1: "не поддерживается", 2: "работает с ограничениями", 3: "проверено (Verified)"}
+
+
 def steam_url(game: dict) -> str | None:
     for website in game.get("websites") or []:
         url = str(website.get("url", ""))
@@ -213,6 +216,24 @@ limit {limit};
         if not isinstance(games, list):
             raise CatalogError("IGDB returned an invalid screenshot response")
         return game_screenshot_url(games[0]) if games and isinstance(games[0], dict) else None
+
+    async def steam_deck_status(self, game: dict) -> str | None:
+        link = steam_url(game)
+        match = re.match(r"^/app/([0-9]+)(?:/|$)", urlparse(link).path) if link else None
+        if not match:
+            return None
+        try:
+            response = await self.client.get(
+                "https://store.steampowered.com/saleaction/ajaxgetdeckappcompatibilityreport",
+                params={"nAppID": match.group(1)},
+            )
+            response.raise_for_status()
+            payload = response.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise CatalogError("Could not retrieve Steam Deck compatibility") from exc
+        results = payload.get("results") if isinstance(payload, dict) else None
+        category = results.get("resolved_category") if isinstance(results, dict) else None
+        return STEAM_DECK_CATEGORIES.get(category)
 
     async def steam_reviews(self, game: dict) -> dict | None:
         link = steam_url(game)
