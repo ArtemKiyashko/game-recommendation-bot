@@ -89,6 +89,44 @@ def test_reply_can_be_global_preference_or_game_feedback(tmp_path) -> None:
     asyncio.run(scenario())
 
 
+def test_neutral_replies_are_saved_for_the_referenced_game(tmp_path) -> None:
+    async def scenario() -> None:
+        store = Store(str(tmp_path / "bot.sqlite3"))
+        await store.open()
+        try:
+            await store.save_recommendation(1, 123, "Sea of Thieves", 50)
+            bot = GameBot.__new__(GameBot)
+            bot.settings = SimpleNamespace(allowed_chat_ids=frozenset({1}), message_scope="addressed", max_ai_calls_per_chat_per_day=30)
+            bot.store = store
+            bot.bot_id = 99
+            bot.bot_username = "game_bot"
+            bot.ai = SimpleNamespace(interpret_feedback=AsyncMock())
+            reply = SimpleNamespace(message_id=50, from_user=SimpleNamespace(id=99, is_bot=True))
+            message = SimpleNamespace(chat=SimpleNamespace(id=1, type="group"), text="",
+                                      from_user=SimpleNamespace(is_bot=False), reply_to_message=reply, answer=AsyncMock())
+            for text in ("Уже играли", "Норм но уже играли", "Норм"):
+                message.text = text
+                bot.ai.interpret_feedback.return_value = {
+                    "kind": "feedback", "signal": text, "game_id": 123, "sentiment": "neutral",
+                }
+                await bot.on_text(message)
+                assert message.answer.await_args.args[0] == "Понял, учту ваш отзыв об игре «Sea of Thieves»."
+                assert f"neutral: Sea of Thieves: {text}" in await store.preferences_with_signals(1)
+            assert bot.ai.interpret_feedback.await_args.args[2] == 123
+
+            bot.ai.interpret_feedback.return_value = {
+                "kind": "feedback", "signal": "Норм", "game_id": None, "sentiment": "neutral",
+            }
+            before = await store.preferences_with_signals(1)
+            await bot.on_text(message)
+            assert await store.preferences_with_signals(1) == before
+            assert "Уточните" in message.answer.await_args.args[0]
+        finally:
+            await store.close()
+
+    asyncio.run(scenario())
+
+
 def test_recommend_command_acknowledges_before_search() -> None:
     async def scenario() -> None:
         bot = GameBot.__new__(GameBot)
@@ -136,6 +174,7 @@ def test_recommendation_uses_preferences_and_reports_review_sources(tmp_path) ->
             screenshot_for_game=AsyncMock(return_value=None),
         )
         bot.ai = SimpleNamespace(
+            discover_games=AsyncMock(side_effect=AIServiceError("unavailable")),
             plan_search=AsyncMock(return_value=PLAN),
             score_games=AsyncMock(return_value={123: 90}),
             explain_game=AsyncMock(return_value=("Для компании отлично.", "Команда исследует станцию.")),
@@ -155,8 +194,73 @@ def test_recommendation_uses_preferences_and_reports_review_sources(tmp_path) ->
         bot.ai.review_summary.assert_awaited_once()
         assert bot.ai.review_summary.await_args.args[2] == "Критики ставят около 75, игроки ругают оптимизацию."
         bot.ai.web_reviews.assert_awaited_once_with("Example")
+        bot.ai.discover_games.assert_awaited_once()
         assert (await store.recent_games(1))[0]["game_id"] == 123
         await store.close()
+
+    asyncio.run(scenario())
+
+
+def test_web_discovery_prioritizes_verified_titles_and_passes_evidence(tmp_path) -> None:
+    async def scenario() -> None:
+        store = Store(str(tmp_path / "bot.sqlite3"))
+        await store.open()
+        try:
+            await store.save_preference(1, "предпочтение игр на хайпе")
+            bot = GameBot.__new__(GameBot)
+            bot.settings = SimpleNamespace(
+                allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=30, web_search_enabled=True,
+            )
+            bot.store = store
+            evidence = {"title": "Web Game", "evidence": "Web Game is popular", "source": "https://example.com/news"}
+            game = {"id": 123, "name": "Web Game"}
+            other_games = [{"id": i, "name": f"Other {i}"} for i in range(1, 41)]
+            bot.catalog = SimpleNamespace(
+                candidates_by_titles=AsyncMock(return_value=[game, {"id": 124, "name": "Web Game 2"}]),
+                candidates=AsyncMock(return_value=other_games),
+                steam_reviews=AsyncMock(return_value=None),
+                screenshot_for_game=AsyncMock(return_value=None),
+            )
+            bot.ai = SimpleNamespace(
+                discover_games=AsyncMock(return_value={"text": "Web Game is popular", "sources": [evidence["source"]]}),
+                plan_search=AsyncMock(return_value={**PLAN, "web_titles": [evidence]}),
+                score_games=AsyncMock(return_value={123: 90}),
+                explain_game=AsyncMock(return_value=("Для компании.", "")),
+                web_reviews=AsyncMock(return_value=None),
+            )
+            message = SimpleNamespace(answer=AsyncMock(return_value=SimpleNamespace(message_id=55)))
+            await bot._recommend_to_chat(1, "новинки", message)
+            assert "Пожелание: предпочтение игр на хайпе" in bot.ai.discover_games.await_args.args[1]
+            bot.catalog.candidates_by_titles.assert_awaited_once_with(["Web Game"])
+            scored, _, _, sources = bot.ai.score_games.await_args.args
+            assert len(scored) == 30
+            assert scored[0]["id"] == 123
+            assert 124 not in {item["id"] for item in scored}
+            assert sources == {123: evidence}
+            assert "Источник подбора: https://example.com/news" in message.answer.await_args.args[0]
+        finally:
+            await store.close()
+
+    asyncio.run(scenario())
+
+
+def test_web_discovery_reserves_calls_for_recommendation() -> None:
+    async def scenario() -> None:
+        bot = GameBot.__new__(GameBot)
+        bot.settings = SimpleNamespace(
+            allowed_chat_ids=frozenset({1}), max_ai_calls_per_chat_per_day=4, web_search_enabled=True,
+        )
+        bot.store = SimpleNamespace(
+            ensure_chat=AsyncMock(), preferences_with_signals=AsyncMock(return_value=[]),
+            consume_ai_call=AsyncMock(side_effect=[False, True]), recent_games=AsyncMock(return_value=[]),
+        )
+        bot.ai = SimpleNamespace(discover_games=AsyncMock(), plan_search=AsyncMock(return_value=PLAN))
+        bot.catalog = SimpleNamespace(candidates=AsyncMock(return_value=[]))
+        message = SimpleNamespace(answer=AsyncMock())
+        await bot._recommend_to_chat(1, None, message)
+        bot.ai.discover_games.assert_not_awaited()
+        bot.ai.plan_search.assert_awaited_once_with(None, [], None)
+        assert bot.store.consume_ai_call.await_args_list[0].args == (1, 1)
 
     asyncio.run(scenario())
 

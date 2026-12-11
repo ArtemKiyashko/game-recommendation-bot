@@ -220,22 +220,42 @@ class GameBot:
             return
         await self.store.ensure_chat(chat_id)
         preferences = await self.store.preferences_with_signals(chat_id)
+        web_results = None
+        if self.settings.web_search_enabled:
+            if await self.store.consume_ai_call(chat_id, self.settings.max_ai_calls_per_chat_per_day - 3):
+                try:
+                    web_results = await self.ai.discover_games(request, preferences)
+                except AIServiceError as exc:
+                    logger.warning("Game discovery web search failed: %s (%s)", exc, type(exc.__cause__).__name__)
+            else:
+                logger.info("Game discovery web search skipped to reserve calls for recommendation")
         await self._check_limit(chat_id)
-        plan = await self.ai.plan_search(request, preferences)
+        plan = await self.ai.plan_search(request, preferences, web_results)
         logger.info(
             "Search plan: search=%s exclude_genres=%s require_platforms=%s",
             plan["search"], plan["exclude_genres"], plan["require_platforms"],
         )
-        title_games = await self.catalog.candidates_by_titles(plan["titles"]) if plan["titles"] else []
+        web_titles = plan.get("web_titles", [])
+        web_by_name = {entry["title"].casefold(): entry for entry in web_titles}
+        web_games = await self.catalog.candidates_by_titles([entry["title"] for entry in web_by_name.values()]) if web_by_name else []
+        web_games = [game for game in web_games if str(game.get("name", "")).strip().casefold() in web_by_name]
+        web_evidence = {
+            game["id"]: web_by_name[game["name"].strip().casefold()]
+            for game in web_games
+        }
+        model_titles = list(dict.fromkeys(
+            title for title in plan["titles"] if title.casefold() not in web_by_name
+        ))[:max(0, 12 - len(web_by_name))]
+        title_games = await self.catalog.candidates_by_titles(model_titles) if model_titles else []
         candidates = await self.catalog.candidates(plan["search"] or None)
-        merged = {game["id"]: game for game in [*title_games, *candidates]}
+        merged = {game["id"]: game for game in [*web_games, *title_games, *candidates]}
         candidates = list(merged.values())
         games = apply_hard_filters(candidates, plan["exclude_genres"], plan["require_platforms"])
         recent_ids = {entry["game_id"] for entry in await self.store.recent_games(chat_id)}
         available = [game for game in games if game.get("id") not in recent_ids]
         logger.info(
-            "Recommendation candidates: titles=%d matched=%d search=%s igdb=%d after_filters=%d available=%d",
-            len(plan["titles"]), len(title_games), bool(plan["search"]), len(candidates), len(games), len(available),
+            "Recommendation candidates: web_titles=%d web_matched=%d titles=%d matched=%d search=%s igdb=%d after_filters=%d available=%d",
+            len(web_titles), len(web_games), len(plan["titles"]), len(title_games), bool(plan["search"]), len(candidates), len(games), len(available),
         )
         if not available:
             available = games
@@ -248,9 +268,12 @@ class GameBot:
             return
 
         pool = available[:CANDIDATE_POOL_SIZE]
-        sample = random.SystemRandom().sample(pool, min(CHOICE_SAMPLE_SIZE, len(pool)))
+        priority_ids = {game["id"] for game in [*web_games, *title_games]}
+        priority = [game for game in pool if game["id"] in priority_ids][:CHOICE_SAMPLE_SIZE]
+        others = [game for game in pool if game["id"] not in priority_ids]
+        sample = priority + random.SystemRandom().sample(others, min(CHOICE_SAMPLE_SIZE - len(priority), len(others)))
         await self._check_limit(chat_id)
-        scores = await self.ai.score_games(sample, preferences, request)
+        scores = await self.ai.score_games(sample, preferences, request, web_evidence)
         choice_id = _pick_weighted(scores, random.SystemRandom())
         if choice_id is None:
             text = "Пока не нашёл игру, которая реально подходит под запрос. Попробуйте уточнить пожелания."
@@ -267,6 +290,8 @@ class GameBot:
         store_link = steam_url(game)
         paragraphs = [reason, description_ru]
         facts = []
+        if choice_id in web_evidence:
+            facts.append(f"Источник подбора: {web_evidence[choice_id]['source']}")
         rating = game.get("rating")
         count = game.get("rating_count")
         if isinstance(rating, (int, float)) and isinstance(count, int) and count > 0:
@@ -421,7 +446,7 @@ class GameBot:
         if (
             kind != "feedback"
             or matching is None
-            or sentiment not in {"positive", "negative", "interest"}
+            or sentiment not in {"positive", "negative", "interest", "neutral"}
             or not isinstance(signal, str)
             or not signal.strip()
         ):

@@ -14,12 +14,12 @@ Copy `.env.example` to `.env` and fill in the credentials. Do not commit `.env`.
 The initial preference profile asks for cooperative games for at least 3 players, avoids MMOs and named mainstream competitive games, prefers Xbox, and treats Steam Deck compatibility as unverified unless a source can confirm it. The initial profile is only a starting point; per-chat tuning requests (for example, "prefer Xbox only") are stored and affect later recommendations.
 
 For each recommendation the bot works in this order:
-1. The AI turns the request and chat preferences into a search phrase, a list of genres to exclude, and a list of required platforms. Genre names must match IGDB genres.
-2. IGDB candidates are fetched: by search phrase when the request names a specific game or franchise, otherwise a random sample of co-op games.
+1. When web search is enabled and enough daily AI calls remain, the AI searches the web for games matching the request and preferences, citing sources. The search receives the request and stored preferences and feedback signals; its search queries may be sent to web search providers.
+2. The AI plans the IGDB search and suggests titles using both the request and the web results. Only web titles with a cited URL and a quote present in the search response are used as web discoveries; IGDB checks the game metadata.
 3. Hard filters are applied in code: excluded genres are dropped and required platforms are enforced. Games recently recommended to the chat are skipped.
-4. A random sample of up to 30 candidates from a pool of up to 100 is passed to the AI, which scores each game from 0 to 100 for the request and preferences. The bot then picks one game at random, weighted by score: higher scores win more often, but weaker matches can still surprise the group. A second AI call explains the chosen game in Russian. Soft preferences such as "preferably Xbox" raise scores without excluding other games; only explicit requirements become hard filters in step 3.
+4. Up to 30 candidates from a pool of up to 100 are passed to the AI for scoring. Games found by title are prioritized, followed by a random sample from the rest. Web snippets and cited links are included for exact title matches; a source link is shown for a selected web discovery. The bot then picks one game at random, weighted by score. A second AI call explains the chosen game in Russian. Source relevance and current popularity are not independently verified. Soft preferences raise scores without excluding other games; only explicit requirements become hard filters in step 3. If web search fails, the bot logs the error and falls back to the existing search.
 
-The AI ranks only games whose IGDB data confirms a co-op capacity of 3 or more, summarizes the supplied game description, and includes one IGDB screenshot in the same message when available. Telegram limits photo captions to 1024 characters, so longer text is shortened. The initial profile can be changed in `src/gamebot/store.py`.
+The AI ranks games with IGDB online or offline co-op for at least 3 players, including games where the maximum player count is unspecified. It summarizes the supplied game description and includes one IGDB screenshot in the same message when available. Telegram limits photo captions to 1024 characters, so longer text is shortened. The initial profile can be changed in `src/gamebot/store.py`.
 
 ## Run locally
 
@@ -53,7 +53,7 @@ The bot can fetch IGDB ratings and, when an IGDB game has a Steam store link, St
 
 `SCHEDULE_CRON` uses a standard five-field cron expression. The default is Friday at 18:00 UTC (`0 18 * * 5`); set `TIMEZONE` to an IANA timezone such as `Europe/Berlin` if desired. A chat is scheduled only after `/start`.
 
-The default model is `gpt-4.1-mini`. [OpenAI's pricing page](https://developers.openai.com/api/docs/pricing) currently lists $0.40 per million input tokens and $1.60 per million output tokens; actual cost depends on message and candidate sizes. `MAX_AI_CALLS_PER_CHAT_PER_DAY` defaults to 30 and limits requests per group, not dollars. A recommendation uses up to five AI requests: search planning, game scoring, the game explanation, optional web opinions, and the review summary. Configure an appropriate spend limit or alert in the OpenAI project dashboard as an additional safeguard. `WEB_SEARCH_ENABLED` (default `true`) controls the web opinions call, which is billed as a web search tool call on top of tokens; set it to `false` to skip that call and its cost.
+The default model is `gpt-4.1-mini`. [OpenAI's pricing page](https://developers.openai.com/api/docs/pricing) lists token and web search costs; actual cost depends on usage. `MAX_AI_CALLS_PER_CHAT_PER_DAY` defaults to 30 and limits requests per group, not dollars. A recommendation uses up to six AI requests: optional web discovery, search planning, game scoring, the game explanation, optional web opinions, and the review summary. Configure a spend limit or alert in the OpenAI project dashboard as an additional safeguard. `WEB_SEARCH_ENABLED` (default `true`) controls both web discovery and web opinions, which can incur web search charges on top of tokens; set it to `false` to skip both. Discovery is skipped if fewer than three daily calls would remain for planning, scoring, and explaining the recommendation.
 
 On an interactive recommendation request, the bot shows a typing indicator and asks the AI for a short status message. It waits at most four seconds for that request, then uses a fallback message if needed. The status uses one AI call, but is skipped when only one daily call remains so the recommendation can still be generated. Scheduled recommendations do not generate a status.
 
@@ -80,6 +80,6 @@ For local development, build the image directly with `docker build -t game-recom
 ## Known limits
 
 - IGDB/Twitch and OpenAI credentials are required; live API behavior depends on their current access policies and quotas.
-- IGDB can verify platform and co-op metadata, but this MVP does not verify Steam Deck compatibility. It explicitly says so rather than guessing.
+- IGDB provides platform and co-op metadata; Steam Deck compatibility is fetched from Steam when a linked app and status are available.
 - Korean origin and “mainstream” status are not consistently structured IGDB fields. The AI avoids obvious examples, but these preferences need refinement from group feedback.
 - The schedule is shared by all registered chats and is configured through environment variables, not Telegram commands yet.

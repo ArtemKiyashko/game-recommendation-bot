@@ -1,7 +1,51 @@
 import asyncio
 from types import SimpleNamespace
 
-from gamebot.ai import AIService
+import pytest
+
+from gamebot.ai import AIService, AIServiceError
+
+
+def test_web_discovery_requires_citations_and_planner_grounds_evidence(monkeypatch) -> None:
+    async def scenario() -> None:
+        service = AIService("test-key", "test-model")
+        url = "https://example.com/games"
+        citation = SimpleNamespace(type="url_citation", url=url)
+        content = SimpleNamespace(annotations=[citation])
+        response = SimpleNamespace(
+            status="completed", output_text="Game One is trending in 2026.",
+            output=[SimpleNamespace(type="message", content=[content])],
+        )
+
+        async def fake_create(**kwargs):
+            assert kwargs["tools"] == [{"type": "web_search"}]
+            assert kwargs["store"] is False
+            return response
+
+        async def fake_completion(system: str, user: str) -> dict:
+            return {
+                "search": "", "titles": [], "exclude_genres": [], "require_platforms": [],
+                "web_titles": [
+                    {"title": "Game One", "evidence": "trending in 2026", "source": url},
+                    {"title": "Game Two", "evidence": "trending in 2026", "source": url},
+                    {"title": "Game One", "evidence": "made up", "source": url},
+                    {"title": "Game One", "evidence": "trending in 2026", "source": "https://fake.example"},
+                ],
+            }
+
+        monkeypatch.setattr(service.client.responses, "create", fake_create)
+        monkeypatch.setattr(service, "_json_completion", fake_completion)
+        try:
+            web_results = await service.discover_games("новинки", ["кооператив"])
+            plan = await service.plan_search("новинки", [], web_results)
+            assert plan["web_titles"] == [{"title": "Game One", "evidence": "trending in 2026", "source": url}]
+            content.annotations = []
+            with pytest.raises(AIServiceError, match="no cited sources"):
+                await service.discover_games(None, [])
+        finally:
+            await service.close()
+
+    asyncio.run(scenario())
 
 
 def test_plan_search_keeps_only_items_grounded_in_user_text(monkeypatch) -> None:
